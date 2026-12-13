@@ -1,7 +1,11 @@
 // 移植自定稿原型 components/RoleToken.tsx：圆形身份纹章（角色与阵营取自 @online/shared）。
-// 圆形身份纹章。阵营双重编码：狼人阵营=朱红外环 + 内向獠牙刻痕；好人阵营=月蓝外环 + 点状内环。
-// 各角色靠轮廓区分（狼头 / 眼 / 礼帽面罩 / 小丑帽 / 小屋），色弱时仍可辨认。
-import { useId, type ReactElement } from "react";
+// 圆形身份纹章。阵营双重编码（颜色 + 外环纹样，色弱时仍可辨认）：
+// - 狼人阵营 = 朱红外环 + 内向獠牙刻痕；
+// - 好人阵营 = 月蓝外环 + 点状内环；
+// - 皮匠独立阵营 = 皮革棕外环 + 缝线刻痕；
+// - 神职（经典狼人杀）= 金色双环 + 四芒星点。
+// 各角色靠轮廓区分：狼头 / 爪印 / 提灯 / 眼 / 礼帽面罩 / 小丑帽 / 歪葫芦 / 闹钟弯月 / 针线兽皮 / 弓箭 / 小屋。
+import { useId, type ReactElement, type ReactNode } from "react";
 import { ROLE_DICTIONARY, type RoleId, type Team } from "@online/shared";
 import { cn } from "../../lib/utils";
 
@@ -10,8 +14,31 @@ export const WOLF = "#c4553a";
 export const MOON = "#5b7fc0";
 export const GOLD = "#b8903f";
 export const IVORY = "#f6f4ef";
+export const LEATHER = "#a8743f";
+export const GODLY = "#c9a04e";
 
-export const TEAM_COLOR: Record<Team, string> = { WEREWOLF: WOLF, VILLAGE: MOON };
+export const TEAM_COLOR: Record<Team, string> = { WEREWOLF: WOLF, VILLAGE: MOON, TANNER: LEATHER };
+
+/** 圆形纹章外环纹样。 */
+export type RimKind = "wolf" | "village" | "tanner" | "god";
+
+const RIM_OF_TEAM: Record<Team, RimKind> = { WEREWOLF: "wolf", VILLAGE: "village", TANNER: "tanner" };
+const RIM_COLOR: Record<RimKind, string> = { wolf: WOLF, village: MOON, tanner: LEATHER, god: GODLY };
+
+/** 一夜终极狼人杀 11 个角色的中文简称（席位小标、身份池密排时使用）。 */
+export const ROLE_SHORT_ZH: Record<RoleId, string> = {
+  WEREWOLF: "狼",
+  MINION: "爪",
+  MASON: "守",
+  SEER: "预",
+  ROBBER: "盗",
+  TROUBLEMAKER: "捣",
+  DRUNK: "酒",
+  INSOMNIAC: "失",
+  TANNER: "皮",
+  HUNTER: "猎",
+  VILLAGER: "民",
+};
 
 function Werewolf() {
   return (
@@ -27,6 +54,42 @@ function Werewolf() {
       <path d="M41.2 28.6 L34.8 31 L39.8 32.6 Z" fill={GOLD} />
       <path d="M32 33 L27.6 41.5 L32 46.5 L36.4 41.5 Z" fill="#4a4351" />
       <path d="M29.6 41.4 H34.4 L32 44.2 Z" fill={IVORY} />
+    </g>
+  );
+}
+
+/** 爪牙：墨色兽爪印 + 金色爪尖，掌心一枚朱红忠诚之眼。 */
+function Minion() {
+  return (
+    <g>
+      <path d="M15.2 20.6 L13.2 15.2 L18.2 18.8 Z M25 11.8 L25.4 6 L28.6 10.9 Z M39 11.8 L38.6 6 L35.4 10.9 Z M48.8 20.6 L50.8 15.2 L45.8 18.8 Z" fill={GOLD} />
+      <ellipse cx={17.4} cy={27} rx={4.6} ry={6} transform="rotate(-25 17.4 27)" fill={INK} />
+      <ellipse cx={26.2} cy={18.6} rx={4.8} ry={6.4} transform="rotate(-8 26.2 18.6)" fill={INK} />
+      <ellipse cx={37.8} cy={18.6} rx={4.8} ry={6.4} transform="rotate(8 37.8 18.6)" fill={INK} />
+      <ellipse cx={46.6} cy={27} rx={4.6} ry={6} transform="rotate(25 46.6 27)" fill={INK} />
+      <path
+        d="M32 30.5 C24 30.5 18 37 18 43.5 C18 49 22.5 52.4 27 51.2 C29.5 50.5 30.5 49.2 32 49.2 C33.5 49.2 34.5 50.5 37 51.2 C41.5 52.4 46 49 46 43.5 C46 37 40 30.5 32 30.5 Z"
+        fill={INK}
+      />
+      <path d="M25.4 41.6 Q32 36.6 38.6 41.6 Q32 46.6 25.4 41.6 Z" fill={WOLF} />
+      <circle cx={32} cy={41.6} r={2} fill={IVORY} />
+    </g>
+  );
+}
+
+/** 守夜人：提灯守夜，灯焰金色，两侧光芒表示同伴互认。 */
+function Mason() {
+  return (
+    <g>
+      <circle cx={32} cy={7.4} r={3} fill="none" stroke={INK} strokeWidth={2} />
+      <path d="M21.5 13.5 H42.5 L39.4 18 H24.6 Z" fill={INK} />
+      <rect x={23.5} y={17.6} width={17} height={25.4} rx={3} fill={IVORY} stroke={INK} strokeWidth={2.4} />
+      <path d="M28.2 18 V43 M35.8 18 V43" stroke={MOON} strokeWidth={1.2} opacity={0.55} />
+      <path d="M32 22.5 C35.6 27 36.6 30.6 32 36.6 C27.4 30.6 28.4 27 32 22.5 Z" fill={GOLD} />
+      <path d="M32 27.6 C33.5 29.6 33.7 31.4 32 33.8 C30.3 31.4 30.5 29.6 32 27.6 Z" fill="#fff4d6" />
+      <path d="M20.5 42.6 H43.5 L40.8 48 H23.2 Z" fill={INK} />
+      <path d="M12.5 25.5 L17.5 27.6 M12 32 H17 M12.5 38.5 L17.5 36.4 M51.5 25.5 L46.5 27.6 M52 32 H47 M51.5 38.5 L46.5 36.4" stroke={GOLD} strokeWidth={2} strokeLinecap="round" />
+      <path d="M19 55 Q32 60.5 45 55" fill="none" stroke={MOON} strokeWidth={2.2} strokeLinecap="round" />
     </g>
   );
 }
@@ -82,6 +145,78 @@ function Troublemaker() {
   );
 }
 
+/** 酒鬼：歪倒的金色酒葫芦，腰系月蓝绳结，瓶口洒出酒滴与气泡。 */
+function Drunk() {
+  return (
+    <g>
+      <g transform="rotate(26 32 34)">
+        <rect x={29.4} y={7.6} width={5.2} height={5.4} rx={1.2} fill={INK} />
+        <circle cx={32} cy={19.6} r={7.4} fill={GOLD} stroke={INK} strokeWidth={2.2} />
+        <circle cx={32} cy={39.2} r={12.6} fill={GOLD} stroke={INK} strokeWidth={2.4} />
+        <rect x={28.6} y={24.2} width={6.8} height={5} fill={GOLD} />
+        <path d="M26.6 27.4 Q32 30.8 37.4 27.4" stroke={MOON} strokeWidth={2.8} fill="none" strokeLinecap="round" />
+        <path d="M24.8 37.6 Q26.6 32.4 31.6 32" stroke="#fff4d6" strokeWidth={2} fill="none" strokeLinecap="round" opacity={0.85} />
+      </g>
+      <path d="M49 21 C49 24.8 46 26 44.8 23.4 C44.2 21.8 46.8 19 49 15.6 Z" fill={MOON} />
+      <circle cx={52.6} cy={31.4} r={2.4} fill="none" stroke={MOON} strokeWidth={1.4} />
+      <circle cx={55.4} cy={38.6} r={1.5} fill={MOON} />
+      <path d="M12 52 Q20 56 28 52" fill="none" stroke={INK} strokeWidth={2} strokeLinecap="round" opacity={0.6} />
+    </g>
+  );
+}
+
+/** 失眠者：双耳闹钟 + 左上弯月，指针停在深夜。 */
+function Insomniac() {
+  return (
+    <g>
+      <path d="M12.6 11.4 a7.6 7.6 0 1 0 9.2 9.6 a5.8 5.8 0 0 1 -9.2 -9.6 z" fill={GOLD} />
+      <path d="M21.6 21 Q22.4 14.6 28.6 14.2" stroke={INK} strokeWidth={3.2} fill="none" strokeLinecap="round" />
+      <path d="M46.4 21 Q45.6 14.6 39.4 14.2" stroke={INK} strokeWidth={3.2} fill="none" strokeLinecap="round" />
+      <circle cx={34} cy={35.5} r={17.4} fill={IVORY} stroke={INK} strokeWidth={2.6} />
+      {Array.from({ length: 12 }, (_, i) => (
+        <line key={i} x1={34} y1={20.4} x2={34} y2={i % 3 === 0 ? 24 : 22.4} stroke={INK} strokeWidth={i % 3 === 0 ? 1.8 : 1.1} transform={`rotate(${i * 30} 34 35.5)`} />
+      ))}
+      <path d="M34 35.5 L34 25.6" stroke={INK} strokeWidth={2.4} strokeLinecap="round" />
+      <path d="M34 35.5 L41.2 39.6" stroke={MOON} strokeWidth={2.8} strokeLinecap="round" />
+      <circle cx={34} cy={35.5} r={2.3} fill={GOLD} stroke={INK} strokeWidth={1} />
+      <path d="M23 51 L20.2 55.6 M45 51 L47.8 55.6" stroke={INK} strokeWidth={2.6} strokeLinecap="round" />
+    </g>
+  );
+}
+
+/** 皮匠：缝线兽皮 + 斜穿钢针与金线（独立阵营的手艺人）。 */
+function Tanner() {
+  return (
+    <g>
+      <path
+        d="M20 14 C24 16.4 27 12.4 32 13.4 C37 12.4 40 16.4 44 14 C47.4 17.8 50.2 19.2 51.2 24 C48.4 28.4 50.4 34 49.4 40 C50.4 46 46.4 50.2 42.4 51.2 C38.4 49.4 35.2 53.2 32 52.2 C28.8 53.2 25.6 49.4 21.6 51.2 C17.6 50.2 13.6 46 14.6 40 C13.6 34 15.6 28.4 12.8 24 C13.8 19.2 16.6 17.8 20 14 Z"
+        fill="#c49261"
+        stroke={INK}
+        strokeWidth={2.2}
+        strokeLinejoin="round"
+      />
+      <path d="M20 20.6 C25.6 22.6 38.4 22.6 44 20.6 M19.4 45.2 C25.6 43.2 38.4 43.2 44.6 45.2" fill="none" stroke={IVORY} strokeWidth={1.6} strokeDasharray="2.4 2.4" />
+      <path d="M17 49 L46.6 18.4" stroke={INK} strokeWidth={2.8} strokeLinecap="round" />
+      <ellipse cx={45} cy={20} rx={1.1} ry={2.5} transform="rotate(44 45 20)" fill={IVORY} />
+      <path d="M45.8 19.4 C52.4 14.4 55 26.4 48.6 30.2 C43.8 33 42 38 46.6 42.4" fill="none" stroke={GOLD} strokeWidth={2.2} strokeLinecap="round" />
+    </g>
+  );
+}
+
+/** 猎人：满弦长弓搭一支月蓝尾羽的箭。 */
+function Hunter() {
+  return (
+    <g>
+      <path d="M18 9.6 C34 16 38 48 18 54.4" fill="none" stroke={INK} strokeWidth={3.8} strokeLinecap="round" />
+      <path d="M18 9.6 L18 54.4" stroke={GOLD} strokeWidth={1.4} />
+      <path d="M10.5 32 H50" stroke={INK} strokeWidth={2.4} strokeLinecap="round" />
+      <path d="M57 32 L48 26.8 L50 32 L48 37.2 Z" fill={INK} />
+      <path d="M10.6 32 L6.4 27 M10.6 32 L6.4 37 M15 32 L10.8 27 M15 32 L10.8 37" stroke={MOON} strokeWidth={2.2} strokeLinecap="round" />
+      <rect x={29.4} y={28.2} width={4.4} height={7.6} rx={1.2} fill={GOLD} stroke={INK} strokeWidth={1} />
+    </g>
+  );
+}
+
 function Villager() {
   return (
     <g>
@@ -96,17 +231,24 @@ function Villager() {
   );
 }
 
-const ART: Record<RoleId, () => ReactElement> = {
+/** 角色图形（64×64 画布，不含底盘），经典狼人杀复用其中的狼人 / 预言家 / 猎人 / 村民。 */
+export const ROLE_ART: Record<RoleId, () => ReactElement> = {
   WEREWOLF: Werewolf,
+  MINION: Minion,
+  MASON: Mason,
   SEER: Seer,
   ROBBER: Robber,
   TROUBLEMAKER: Troublemaker,
+  DRUNK: Drunk,
+  INSOMNIAC: Insomniac,
+  TANNER: Tanner,
+  HUNTER: Hunter,
   VILLAGER: Villager,
 };
 
 /** 不带底盘的角色图形，用于阶段轨与小胶囊。 */
 export function RoleGlyph({ role, size = 24, className }: { role: RoleId; size?: number; className?: string }) {
-  const Art = ART[role];
+  const Art = ROLE_ART[role];
   return (
     <svg viewBox="0 0 64 64" width={size} height={size} className={cn("shrink-0", className)} aria-hidden>
       <Art />
@@ -114,12 +256,43 @@ export function RoleGlyph({ role, size = 24, className }: { role: RoleId; size?:
   );
 }
 
-/** 圆形身份纹章：月石圆盘 + 阵营外环 + 角色图形。 */
-export function RoleToken({ role, size = 48, className }: { role: RoleId; size?: number; className?: string }) {
+function Rim({ rim }: { rim: RimKind }) {
+  const color = RIM_COLOR[rim];
+  switch (rim) {
+    case "wolf":
+      return (
+        <>
+          {[0, 45, 90, 135, 180, 225, 270, 315].map((a) => (
+            <path key={a} d="M29.6 2.6 L34.4 2.6 L32 7.4 Z" fill={color} transform={`rotate(${a + 22.5} 32 32)`} />
+          ))}
+        </>
+      );
+    case "village":
+      return <circle cx={32} cy={32} r={27} fill="none" stroke={color} strokeWidth={0.9} strokeDasharray="1.4 2.6" opacity={0.8} />;
+    case "tanner":
+      return (
+        <>
+          {Array.from({ length: 20 }, (_, i) => (
+            <line key={i} x1={32} y1={3.6} x2={32} y2={7.2} stroke={color} strokeWidth={1.3} strokeLinecap="round" transform={`rotate(${i * 18 + 9} 32 32)`} />
+          ))}
+        </>
+      );
+    case "god":
+      return (
+        <>
+          <circle cx={32} cy={32} r={27.4} fill="none" stroke={color} strokeWidth={0.9} opacity={0.85} />
+          {[0, 90, 180, 270].map((a) => (
+            <path key={a} d="M32 2.8 L33.4 5.6 L32 8.4 L30.6 5.6 Z" fill={color} transform={`rotate(${a + 45} 32 32)`} />
+          ))}
+        </>
+      );
+  }
+}
+
+/** 圆形纹章底盘：月石圆盘 + 外环纹样，children 为 64×64 画布上的角色图形。 */
+export function RoleDisc({ rim, size = 48, className, children }: { rim: RimKind; size?: number; className?: string; children: ReactNode }) {
   const id = useId().replace(/:/g, "");
-  const team = ROLE_DICTIONARY[role].team;
-  const ring = TEAM_COLOR[team];
-  const Art = ART[role];
+  const ring = RIM_COLOR[rim];
   return (
     <svg viewBox="0 0 64 64" width={size} height={size} className={cn("shrink-0", className)} aria-hidden>
       <defs>
@@ -130,14 +303,18 @@ export function RoleToken({ role, size = 48, className }: { role: RoleId; size?:
         </radialGradient>
       </defs>
       <circle cx={32} cy={32} r={30.5} fill={`url(#d${id})`} stroke={ring} strokeWidth={3} />
-      {team === "WEREWOLF" ? (
-        [0, 45, 90, 135, 180, 225, 270, 315].map((a) => <path key={a} d="M29.6 2.6 L34.4 2.6 L32 7.4 Z" fill={ring} transform={`rotate(${a + 22.5} 32 32)`} />)
-      ) : (
-        <circle cx={32} cy={32} r={27} fill="none" stroke={ring} strokeWidth={0.9} strokeDasharray="1.4 2.6" opacity={0.8} />
-      )}
-      <g transform="translate(9.6 9.6) scale(0.7)">
-        <Art />
-      </g>
+      <Rim rim={rim} />
+      <g transform="translate(9.6 9.6) scale(0.7)">{children}</g>
     </svg>
+  );
+}
+
+/** 圆形身份纹章：月石圆盘 + 阵营外环 + 角色图形。 */
+export function RoleToken({ role, size = 48, className }: { role: RoleId; size?: number; className?: string }) {
+  const Art = ROLE_ART[role];
+  return (
+    <RoleDisc rim={RIM_OF_TEAM[ROLE_DICTIONARY[role].team]} size={size} className={className}>
+      <Art />
+    </RoleDisc>
   );
 }

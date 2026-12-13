@@ -43,9 +43,11 @@ export interface WerewolfRoundState {
   readonly roundId: string;
   phase: Exclude<GamePhase, 'LOBBY'>;
   readonly deck: readonly RoleId[];
+  /** 本局实际启用的玩家座位列表（SEAT_0 .. SEAT_{N-1}，3–10 人）。 */
+  readonly activePlayerSeatIds: readonly PlayerSeatId[];
   /** 第一层：发牌瞬间冻结的初始身份，全局只读，绝不因换牌改写。 */
   readonly initialRoles: ReadonlyMap<SeatId, RoleId>;
-  /** 第二层：牌桌 6 个座位当前持有的真实底牌（强盗/捣蛋鬼仅改写此层）。 */
+  /** 第二层：牌桌 N+3 个座位当前持有的真实底牌（强盗/捣蛋鬼/酒鬼仅改写此层）。 */
   readonly seats: Map<SeatId, InternalSeat>;
   readonly playerSeatMap: ReadonlyMap<string, PlayerSeatId>;
   /** 第三层：每位玩家独立的本夜记忆线索日志（追加写，互不可见，不被后续换牌回溯覆盖）。 */

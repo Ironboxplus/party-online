@@ -1,8 +1,9 @@
-// 插件 1：一夜狼人杀。把定稿 v2 的议事台、阶段轨与底栏接到服务端真实 WerewolfSnapshot 与权威命令。
+// 插件 1：一夜狼人杀（3–10 人、11 角色）。把定稿 v2 的议事台、阶段轨与底栏接到服务端真实 WerewolfSnapshot 与权威命令。
 import {
   isPlayerSeatId,
   type NightActionPayload,
   type PlayerSeatId,
+  type RoleId,
   type SeatId,
   type WerewolfSnapshot,
 } from '@online/shared';
@@ -15,8 +16,11 @@ import { ActionCenter, MemoryStrip } from './BottomBar';
 import { CouncilStage } from './CouncilStage';
 import type { SeatVoice } from '../../components/SeatMarks';
 import { PhaseRail } from './PhaseRail';
+import { RoleConfigSheet } from './RoleConfigSheet';
 import {
+  alliesFrom,
   chipsFrom,
+  configPlayerCount,
   cueForRecord,
   interactionFor,
   layoutSeats,
@@ -65,10 +69,7 @@ export function WerewolfStage({ snapshot, room, client, voice, clockOffsetMs, bu
   useEffect(() => {
     if (fellow && fellow.length > 0 && roundId) setWolfAllies({ roundId, ids: fellow });
   }, [fellow, roundId]);
-  const wolfAllyPlayerIds = wolfAllies.roundId === roundId ? wolfAllies.ids : [];
-  const wolfAllySeats = seats
-    .filter((s) => s.playerId !== null && wolfAllyPlayerIds.includes(s.playerId))
-    .map((s) => s.seatId);
+  const wolfAllyPlayerIds = useMemo(() => (wolfAllies.roundId === roundId ? wolfAllies.ids : []), [wolfAllies, roundId]);
 
   // 新增夜晚记录 → 揭示 / 对飞动画（首个快照里已有的记录不重放，例如刷新重连后）
   const seenRecords = useRef<Set<string> | null>(null);
@@ -92,13 +93,14 @@ export function WerewolfStage({ snapshot, room, client, voice, clockOffsetMs, bu
     if (cue.flight) {
       setFlight({ key: id, ...cue.flight });
       pendingFlash.current = cue.afterFlight ? { key: id + 1, ...cue.afterFlight } : null;
-      say({
-        icon: <ArrowLeftRight className="size-4 text-[#e2a73e]" />,
-        text:
-          latest.kind === 'ROBBER_SWAP'
-            ? `已窃取${seatLabel(cue.flight.b, seats)}的身份`
-            : `已调换${seatLabel(cue.flight.a, seats)}和${seatLabel(cue.flight.b, seats)}的身份`,
-      });
+      const { a, b } = cue.flight;
+      const text =
+        latest.kind === 'ROBBER_SWAP'
+          ? `已窃取${seatLabel(b, seats)}的身份`
+          : latest.kind === 'DRUNK_SWAP'
+            ? `已与${seatLabel(isPlayerSeatId(a) ? b : a, seats)}盲换身份`
+            : `已调换${seatLabel(a, seats)}和${seatLabel(b, seats)}的身份`;
+      say({ icon: <ArrowLeftRight className="size-4 text-[#e2a73e]" />, text });
     }
   }, [snapshot.myPrivateKnowledge, snapshot.mySeatId, seats, say]);
 
@@ -128,6 +130,15 @@ export function WerewolfStage({ snapshot, room, client, voice, clockOffsetMs, bu
   const reveal = useMemo(() => revealFrom(snapshot, seats), [snapshot, seats]);
   const stickers = useMemo(() => (reveal ? {} : stickersFrom(snapshot.myPrivateKnowledge, memoryCtx)), [reveal, snapshot.myPrivateKnowledge, memoryCtx]);
   const chips = useMemo(() => chipsFrom(snapshot.myPrivateKnowledge, memoryCtx), [snapshot.myPrivateKnowledge, memoryCtx]);
+  const allySeats = useMemo(() => (reveal ? [] : alliesFrom(snapshot.myPrivateKnowledge, memoryCtx)), [reveal, snapshot.myPrivateKnowledge, memoryCtx]);
+
+  // 身份池：大厅期房主可调整（目标数量 = 房间人数 + 3）
+  const [roleConfigOpen, setRoleConfigOpen] = useState(false);
+  const configCount = configPlayerCount(room);
+  const deckReady = snapshot.deck.length === configCount + 3;
+  useEffect(() => {
+    if (snapshot.phase !== 'LOBBY') setRoleConfigOpen(false);
+  }, [snapshot.phase]);
 
   const readyToVote = useMemo(() => new Set(snapshot.readyToVotePlayerIds), [snapshot.readyToVotePlayerIds]);
   const voted = useMemo(() => new Set(snapshot.votedPlayerIds), [snapshot.votedPlayerIds]);
@@ -187,8 +198,11 @@ export function WerewolfStage({ snapshot, room, client, voice, clockOffsetMs, bu
   const returnLobby = () => {
     if (roundId) client.send({ event: 'return_to_lobby', roundId });
   };
+  const saveRoleConfig = (roleIds: RoleId[]) => {
+    client.send({ event: 'update_role_config', roleIds });
+    setRoleConfigOpen(false);
+  };
 
-  const allowed = new Set(snapshot.myActionWindow?.allowedActionTypes ?? []);
   const myFinal =
     reveal && snapshot.mySeatId ? { initial: reveal.initialRole[snapshot.mySeatId], final: reveal.currentRole[snapshot.mySeatId] } : null;
 
@@ -212,6 +226,7 @@ export function WerewolfStage({ snapshot, room, client, voice, clockOffsetMs, bu
           stage={stage}
           seats={seats}
           deck={snapshot.deck}
+          deckTarget={configCount + 3}
           myInitialRole={snapshot.myInitialRole}
           knowledge={snapshot.myPrivateKnowledge}
           readyToVote={readyToVote}
@@ -225,16 +240,27 @@ export function WerewolfStage({ snapshot, room, client, voice, clockOffsetMs, bu
           flash={flash}
           flight={flight}
           stickers={stickers}
-          wolfAllySeats={wolfAllySeats}
+          allySeats={allySeats}
           reveal={reveal}
           isHost={isHost}
           onSlot={onSlot}
           onToggleCover={() => setCovered((c) => !c)}
           onToggleReady={isHost ? null : toggleReady}
+          onOpenRoleConfig={() => setRoleConfigOpen(true)}
           onFlightDone={onFlightDone}
           onReturnLobby={returnLobby}
         />
       </main>
+
+      <RoleConfigSheet
+        open={roleConfigOpen && snapshot.phase === 'LOBBY'}
+        onOpenChange={setRoleConfigOpen}
+        deck={snapshot.deck}
+        playerCount={configCount}
+        isHost={isHost}
+        busy={busy}
+        onSave={saveRoleConfig}
+      />
 
       <footer className="relative z-30 shrink-0 border-t bg-base-950/95 px-3 pb-[max(8px,env(safe-area-inset-bottom))] pt-2 md:px-5 md:py-3">
         <div className="flex flex-col gap-2 md:grid md:grid-cols-[1fr_auto_1fr] md:items-center md:gap-4">
@@ -250,7 +276,7 @@ export function WerewolfStage({ snapshot, room, client, voice, clockOffsetMs, bu
                 isHost={isHost}
                 myInitialRole={snapshot.myInitialRole}
                 hasWindow={snapshot.myActionWindow !== null}
-                canConfirmAllies={allowed.has('VIEW_FELLOW_WOLVES')}
+                deckReady={deckReady}
                 interaction={interaction}
                 draft={draft}
                 aim={aim}
@@ -262,7 +288,8 @@ export function WerewolfStage({ snapshot, room, client, voice, clockOffsetMs, bu
                 onReady={toggleReady}
                 onStart={start}
                 onSkip={() => submitNight({ actionType: 'SKIP_ACTION' })}
-                onConfirmAllies={() => submitNight({ actionType: 'VIEW_FELLOW_WOLVES' })}
+                onConfirm={submitNight}
+                onOpenRoleConfig={() => setRoleConfigOpen(true)}
                 onDayReady={dayReady}
                 onLock={lockVote}
                 onClearAim={() => setAim(null)}

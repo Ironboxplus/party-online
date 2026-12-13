@@ -1,6 +1,6 @@
 // 统一平台顶栏：标识「同游」、当前游戏、房间码一键复制、邀请链接复制、实时连接监控入口、控制面连接状态与离开房间。
 import * as Dialog from '@radix-ui/react-dialog';
-import { Activity, Copy, Link2, LogOut, Wifi, WifiOff } from 'lucide-react';
+import { Activity, BookOpen, Copy, Link2, LogOut, Wifi, WifiOff } from 'lucide-react';
 import { useState } from 'react';
 import { WEBRTC_PATH } from '../lib/app-route';
 import { copyText } from '../lib/clipboard';
@@ -15,7 +15,8 @@ const WS_LABEL: Record<WsStatus, string> = {
   replaced: '已在别处登录',
 };
 
-export function Brand() {
+/** 平台标识；compact 时窄屏只留徽标（房内顶栏按钮多，给它们让出宽度）。 */
+export function Brand({ compact = false }: { compact?: boolean }) {
   return (
     <div className="flex shrink-0 items-center gap-2">
       <span className="relative grid size-8 place-items-center rounded-lg bg-gradient-to-br from-[#2a3142] to-[#161a23] ring-1 ring-ivory-200/15">
@@ -24,7 +25,7 @@ export function Brand() {
           <circle cx={15} cy={12} r={5.5} fill="none" stroke="#8ea6e6" strokeWidth={2} />
         </svg>
       </span>
-      <span className="text-[16px] font-bold tracking-[0.18em] text-ivory-50">同游</span>
+      <span className={cn('text-[16px] font-bold tracking-[0.18em] text-ivory-50', compact && 'hidden sm:inline')}>同游</span>
     </div>
   );
 }
@@ -55,6 +56,24 @@ export interface PlatformHeaderProps {
   readonly onLeave: () => void;
   /** 打开 /webrtc 全局实时监控（本页内切换，语音与对局不中断）。 */
   readonly onOpenWebrtc: () => void;
+  /** 打开当前游戏的玩法教程抽屉；当前游戏没有教程时不显示入口。 */
+  readonly onOpenGuide: (() => void) | null;
+}
+
+export function GuideButton({ onOpen }: { onOpen: () => void }) {
+  return (
+    <button
+      type="button"
+      data-testid="header-guide-btn"
+      aria-label="玩法教程"
+      title="玩法教程"
+      onClick={onOpen}
+      className="flex h-9 shrink-0 items-center gap-1.5 rounded-lg px-2 text-[12px] font-semibold text-gold ring-1 ring-gold/35 transition hover:bg-gold/10 hover:text-ivory-50"
+    >
+      <BookOpen className="size-4" />
+      <span className="hidden md:inline">玩法教程</span>
+    </button>
+  );
 }
 
 /** 顶栏 / 大厅右上角的紧凑监控入口：真实链接（可新标签打开），站内点击走 history 导航。 */
@@ -78,7 +97,7 @@ export function WebrtcMonitorLink({ onOpen }: { onOpen: () => void }) {
   );
 }
 
-export function PlatformHeader({ roomCode, gameName, wsStatus, roundActive, onLeave, onOpenWebrtc }: PlatformHeaderProps) {
+export function PlatformHeader({ roomCode, gameName, wsStatus, roundActive, onLeave, onOpenWebrtc, onOpenGuide }: PlatformHeaderProps) {
   const say = useToast();
   const [confirmOpen, setConfirmOpen] = useState(false);
   const invite = `${window.location.origin}${window.location.pathname}?room=${roomCode}`;
@@ -91,9 +110,10 @@ export function PlatformHeader({ roomCode, gameName, wsStatus, roundActive, onLe
 
   return (
     <header className="relative z-30 flex h-[52px] shrink-0 items-center gap-1.5 border-b bg-base-950/95 px-2 md:h-[60px] md:gap-3 md:px-5">
-      <Brand />
+      <Brand compact />
       <span className="hidden min-w-0 truncate text-[13px] text-ivory-200/60 md:inline">· {gameName}</span>
       <div className="min-w-0 flex-1" />
+      {onOpenGuide && <GuideButton onOpen={onOpenGuide} />}
       <button
         type="button"
         data-testid="room-code-badge"

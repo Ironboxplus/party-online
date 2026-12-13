@@ -8,6 +8,7 @@
 import {
   ERROR_MESSAGES,
   STANDARD_THREE_PLAYER_DECK,
+  getRecommendedOneNightDeck,
   isCenterSeatId,
   isPlayerSeatId,
   validateDeckConfig,
@@ -58,6 +59,7 @@ export interface WerewolfSessionOptions {
 
 export class WerewolfSession {
   private deck: RoleId[] = [...STANDARD_THREE_PLAYER_DECK];
+  private deckCustomized = false;
   private roundState: WerewolfRoundState | null = null;
   private nightEngine: NightPhaseEngine | null = null;
   private dayTimer: ReturnType<typeof setTimeout> | null = null;
@@ -87,6 +89,16 @@ export class WerewolfSession {
     return this.roundState !== null && this.roundState.phase !== 'RESOLUTION';
   }
 
+  /**
+   * 大厅人数变化时，若房主尚未自定义牌堆，自动同步为对应人数的推荐预设板子（3–10 人）。
+   */
+  syncDefaultDeckForMemberCount(): void {
+    if (this.roundState !== null || this.deckCustomized) return;
+    const count = this.callbacks.getMembers().length;
+    const targetCount = Math.max(3, Math.min(10, count));
+    this.deck = getRecommendedOneNightDeck(targetCount);
+  }
+
   updateDeck(roleIds: readonly RoleId[]): GameCommandOutcome {
     if (this.roundState !== null) {
       return {
@@ -96,7 +108,8 @@ export class WerewolfSession {
       };
     }
 
-    const validation = validateDeckConfig(roleIds, 3);
+    const impliedPlayers = roleIds.length - 3;
+    const validation = validateDeckConfig(roleIds, impliedPlayers);
     if (!validation.valid) {
       return {
         ok: false,
@@ -107,8 +120,9 @@ export class WerewolfSession {
     }
 
     this.deck = [...roleIds];
+    this.deckCustomized = true;
     this.callbacks.onBroadcastSnapshots();
-    return { ok: true, messageZh: '已更新本局角色牌组配置' };
+    return { ok: true, messageZh: '已更新本局角色配置' };
   }
 
   startRound(): GameCommandOutcome {
@@ -121,7 +135,17 @@ export class WerewolfSession {
     }
 
     const members = this.callbacks.getMembers();
-    const validation = validateDeckConfig(this.deck, members.length);
+    if (!this.deckCustomized && members.length >= 3 && members.length <= 10) {
+      this.deck = getRecommendedOneNightDeck(members.length);
+    }
+
+    const fixedDeal = this.options.fixedDealProvider?.();
+    const deckToValidate =
+      fixedDeal && fixedDeal.length === members.length + 3
+        ? fixedDeal
+        : this.deck;
+
+    const validation = validateDeckConfig(deckToValidate, members.length);
     if (!validation.valid) {
       return {
         ok: false,
@@ -133,10 +157,9 @@ export class WerewolfSession {
 
     this.clearTimers();
 
-    const fixedDeal = this.options.fixedDealProvider?.();
     const state = createWerewolfRoundState({
       members,
-      deck: this.deck,
+      deck: deckToValidate,
       timing: this.options.timing,
       rng: this.options.rng,
       fixedDeal,
@@ -259,8 +282,12 @@ export class WerewolfSession {
       state.readyToVotePlayerIds.delete(playerId);
     }
 
-    // 3 人局达到 N - 1 = 2 人就绪即提前进入投票
-    if (state.readyToVotePlayerIds.size >= 2) {
+    // 达到多数玩家（3 人局为 2 人，N 人局为 ceil(2N/3)）即提前进入投票
+    const readyThreshold = Math.max(
+      2,
+      Math.ceil((state.activePlayerSeatIds.length * 2) / 3),
+    );
+    if (state.readyToVotePlayerIds.size >= readyThreshold) {
       if (this.dayTimer !== null) {
         clearTimeout(this.dayTimer);
         this.dayTimer = null;
@@ -350,7 +377,7 @@ export class WerewolfSession {
         messageZh: ERROR_MESSAGES.CANNOT_VOTE_CENTER,
       };
     }
-    if (!isPlayerSeatId(targetSeatId)) {
+    if (!isPlayerSeatId(targetSeatId) || !state.seats.has(targetSeatId)) {
       return {
         ok: false,
         code: 'INVALID_TARGET',
@@ -367,8 +394,8 @@ export class WerewolfSession {
 
     state.votes.set(playerId, targetSeatId);
 
-    // 3 人全部完成锁票后立即结算
-    if (state.votes.size >= 3) {
+    // 全部玩家完成锁票后立即结算
+    if (state.votes.size >= state.activePlayerSeatIds.length) {
       if (this.votingTimer !== null) {
         clearTimeout(this.votingTimer);
         this.votingTimer = null;

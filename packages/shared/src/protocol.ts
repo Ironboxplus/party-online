@@ -64,6 +64,12 @@ export const nightActionPayloadSchema = z.discriminatedUnion('actionType', [
     targetSeatId: seatIdSchema,
   }),
   z.object({
+    actionType: z.literal('VIEW_WOLVES_AS_MINION'),
+  }),
+  z.object({
+    actionType: z.literal('VIEW_FELLOW_MASONS'),
+  }),
+  z.object({
     actionType: z.literal('VIEW_PLAYER_CARD'),
     targetSeatId: seatIdSchema,
   }),
@@ -80,6 +86,13 @@ export const nightActionPayloadSchema = z.discriminatedUnion('actionType', [
     actionType: z.literal('SWAP_TWO_OTHER_PLAYERS'),
     targetSeatId1: seatIdSchema,
     targetSeatId2: seatIdSchema,
+  }),
+  z.object({
+    actionType: z.literal('SWAP_WITH_CENTER_BLIND'),
+    targetSeatId: seatIdSchema,
+  }),
+  z.object({
+    actionType: z.literal('PEEK_OWN_CARD'),
   }),
   z.object({
     actionType: z.literal('SKIP_ACTION'),
@@ -126,6 +139,14 @@ export const clientEventSchema = z.discriminatedUnion('event', [
     commandId: commandIdSchema,
     muted: z.boolean(),
   }),
+  z.object({
+    event: z.literal('send_room_chat'),
+    commandId: commandIdSchema,
+    content: z
+      .string()
+      .transform((value) => normalizeUserText(value))
+      .pipe(z.string().min(1).max(240)),
+  }),
   /**
    * 平台通用游戏插件命令通道：任意新游戏插件均可直接复用此通道，无需修改平台核心协议。
    */
@@ -139,7 +160,7 @@ export const clientEventSchema = z.discriminatedUnion('event', [
   z.object({
     event: z.literal('update_role_config'),
     commandId: commandIdSchema,
-    roleIds: z.array(roleIdSchema).length(6),
+    roleIds: z.array(roleIdSchema).min(6).max(13),
   }),
   z.object({
     event: z.literal('start_game'),
@@ -204,12 +225,24 @@ export const publicMemberViewSchema = z.object({
   colorIndex: z.number().int().min(0),
 });
 
+export const roomChatMessageSchema = z.object({
+  id: z.string().min(1),
+  playerId: playerIdSchema,
+  nickname: z.string().min(1),
+  colorIndex: z.number().int().min(0),
+  content: z.string().min(1).max(240),
+  sentAt: z.number(),
+});
+
+export type RoomChatMessage = z.infer<typeof roomChatMessageSchema>;
+
 export const publicRoomMetaSchema = z.object({
   roomCode: roomCodeSchema,
   gameId: gameIdSchema,
   hostPlayerId: playerIdSchema,
   members: z.array(publicMemberViewSchema),
   voicePolicy: mediaPolicySchema,
+  chatMessages: z.array(roomChatMessageSchema).default([]),
 });
 
 export const publicSeatViewSchema = z.object({
@@ -225,10 +258,14 @@ export type PublicSeatView = z.infer<typeof publicSeatViewSchema>;
 export const knowledgeRecordKindSchema = z.enum([
   'WOLF_ALLIES',
   'LONE_WOLF_PEEK',
+  'MINION_WOLVES',
+  'MASON_ALLIES',
   'SEER_PLAYER_PEEK',
   'SEER_CENTER_PEEK',
   'ROBBER_SWAP',
   'TROUBLEMAKER_SWAP',
+  'DRUNK_SWAP',
+  'INSOMNIAC_PEEK',
   'SKIPPED',
 ]);
 
@@ -279,13 +316,23 @@ export const swapHistoryEntrySchema = z.object({
   order: z.number().int().min(1),
   actorPlayerId: playerIdSchema,
   actorNickname: z.string(),
-  actorInitialRole: z.enum(['ROBBER', 'TROUBLEMAKER']),
+  actorInitialRole: z.enum(['ROBBER', 'TROUBLEMAKER', 'DRUNK']),
   fromSeatId: seatIdSchema,
   toSeatId: seatIdSchema,
   descriptionZh: z.string().min(1),
 });
 
 export type SwapHistoryEntry = z.infer<typeof swapHistoryEntrySchema>;
+
+export const hunterKillChainEntrySchema = z.object({
+  hunterPlayerId: playerIdSchema,
+  hunterNickname: z.string(),
+  targetPlayerId: playerIdSchema,
+  targetNickname: z.string(),
+  targetSeatId: seatIdSchema,
+});
+
+export type HunterKillChainEntry = z.infer<typeof hunterKillChainEntrySchema>;
 
 export const voteBreakdownEntrySchema = z.object({
   voterPlayerId: playerIdSchema,
@@ -298,12 +345,17 @@ export const voteBreakdownEntrySchema = z.object({
 
 export type VoteBreakdownEntry = z.infer<typeof voteBreakdownEntrySchema>;
 
-export const winStrategySchema = z.enum(['STRAT_VILLAGE', 'STRAT_WEREWOLF']);
+export const winStrategySchema = z.enum([
+  'STRAT_VILLAGE',
+  'STRAT_WEREWOLF',
+  'STRAT_TANNER',
+]);
 
 export const resolutionResultSchema = z.object({
   roundId: roundIdSchema,
-  finalBoard: z.array(finalBoardSeatSchema).length(6),
+  finalBoard: z.array(finalBoardSeatSchema).min(6).max(13),
   swapHistory: z.array(swapHistoryEntrySchema),
+  hunterKillChain: z.array(hunterKillChainEntrySchema).optional(),
   voteBreakdown: z.array(voteBreakdownEntrySchema),
   voteTallies: z.record(z.string(), z.number().int().min(0)),
   deadPlayerIds: z.array(playerIdSchema),
@@ -318,7 +370,7 @@ export type ResolutionResult = z.infer<typeof resolutionResultSchema>;
 export const werewolfSnapshotSchema = z.object({
   phase: gamePhaseSchema,
   roundId: roundIdSchema.nullable(),
-  deck: z.array(roleIdSchema).length(6),
+  deck: z.array(roleIdSchema).min(6).max(13),
   publicNightSchedule: z.array(nightPhaseIdSchema),
   currentNightPhaseId: nightPhaseIdSchema.nullable(),
   currentNightPhaseIndex: z.number().int().min(0).nullable(),
@@ -426,6 +478,11 @@ export const serverEventSchema = z.discriminatedUnion('event', [
     updatedAt: z.number(),
   }),
   z.object({
+    event: z.literal('room_chat_message'),
+    roomCode: roomCodeSchema,
+    message: roomChatMessageSchema,
+  }),
+  z.object({
     event: z.literal('plugin_event'),
     gameId: gameIdSchema,
     kind: z.string().min(1),
@@ -502,6 +559,11 @@ export const platformServerEventSchema = z.discriminatedUnion('event', [
     canSubscribe: z.boolean(),
     reason: mediaPolicyReasonSchema,
     updatedAt: z.number(),
+  }),
+  z.object({
+    event: z.literal('room_chat_message'),
+    roomCode: roomCodeSchema,
+    message: roomChatMessageSchema,
   }),
   z.object({
     event: z.literal('plugin_event'),

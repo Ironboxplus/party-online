@@ -1,9 +1,11 @@
 /**
- * 一夜狼人杀：服务端权威 WerewolfSnapshot → 议事台视图模型（纯函数，单测覆盖）。
+ * 一夜终极狼人杀（3–10 人、11 角色）：服务端权威 WerewolfSnapshot → 议事台视图模型（纯函数，单测覆盖）。
  *
  * 由定稿原型 engine/interaction.ts、engine/memory.ts 改写：原型读本地引擎状态，这里只读服务端为本人投影的快照；
- * 角色、阵营、阶段名一律取自 @online/shared，不另抄字典。服务端 summaryZh 沿用桌游原词，
- * 界面文案因此从结构化字段（observedCards / swappedSeats / finalBoard …）生成。
+ * 角色、阵营、阶段名一律取自 @online/shared，不另抄字典。服务端 summaryZh / promptZh 沿用桌游原词，
+ * 界面文案因此从结构化字段（observedCards / swappedSeats / finalBoard / hunterKillChain …）生成。
+ * 唯一例外：爪牙 / 守夜人互认记录没有结构化玩家 ID，只在引号里列出昵称，这里按座位顺序做「整串完全相等」
+ * 的精确匹配找出对应席位；对不上就不标席位，只给通用提示，绝不模糊猜测。
  */
 import {
   CENTER_SEAT_IDS,
@@ -23,7 +25,9 @@ import {
   type RoleId,
   type SeatId,
   type WerewolfSnapshot,
+  type WinStrategy,
 } from '@online/shared';
+import { ringSlots, type RingSlot } from '../../lib/geometry';
 import { initialOf, tintOf } from '../../lib/player-colors';
 
 // ------------------------------------------------------------------ 快照守卫
@@ -35,11 +39,16 @@ export function isWerewolfSnapshot(game: { phase: string }, room: PublicRoomMeta
 
 // ------------------------------------------------------------------ 名称
 
+/** 中央三席：开局时未发给任何玩家的三个身份。 */
 export const CENTER_LABEL: Record<CenterSeatId, string> = {
-  CENTER_0: '中一',
-  CENTER_1: '中二',
-  CENTER_2: '中三',
+  CENTER_0: '中央席 1',
+  CENTER_1: '中央席 2',
+  CENTER_2: '中央席 3',
 };
+
+/** 中央席的副标签与悬浮说明。 */
+export const CENTER_SUBTITLE = '未发身份';
+export const CENTER_HINT = '中央席是开局时没有发给任何玩家的身份，只有孤狼、预言家、酒鬼能与它互动，不能被投票。';
 
 export const roleName = (r: RoleId) => ROLE_DICTIONARY[r].nameZh;
 
@@ -73,11 +82,12 @@ export function stagePhaseName(p: StagePhase): string {
 
 // ------------------------------------------------------------------ 席位
 
-export type SeatPosition = 'bottom' | 'left' | 'right';
-
 export interface SeatInfo {
   readonly seatId: PlayerSeatId;
-  readonly position: SeatPosition;
+  /** 1 起的座位号。 */
+  readonly seatNo: number;
+  /** 圆台环上的方位：本人恒在正下方，其余按座位顺序顺时针排开。 */
+  readonly slot: RingSlot;
   readonly playerId: string | null;
   readonly name: string;
   readonly initial: string;
@@ -87,21 +97,27 @@ export interface SeatInfo {
   readonly member: PublicMemberView | null;
 }
 
-/** 本人恒在下方；其余两席按座位顺序放左上、右上。 */
+/** 快照里本局（或大厅预览）的玩家席位，按座位顺序。 */
+export function activePlayerSeatIds(snapshot: Pick<WerewolfSnapshot, 'seats'>): PlayerSeatId[] {
+  const ids = snapshot.seats.map((s) => s.seatId).filter(isPlayerSeatId);
+  const ordered = PLAYER_SEAT_IDS.filter((id) => ids.includes(id));
+  return ordered.length > 0 ? ordered : PLAYER_SEAT_IDS.slice(0, 3);
+}
+
 export function layoutSeats(snapshot: WerewolfSnapshot, room: PublicRoomMeta): SeatInfo[] {
-  const mySeat = snapshot.mySeatId && isPlayerSeatId(snapshot.mySeatId) ? snapshot.mySeatId : null;
-  const bottom: PlayerSeatId = mySeat ?? 'SEAT_0';
-  const others = PLAYER_SEAT_IDS.filter((s) => s !== bottom);
-  const positionOf = (s: PlayerSeatId): SeatPosition => (s === bottom ? 'bottom' : s === others[0] ? 'left' : 'right');
-  return PLAYER_SEAT_IDS.map((seatId) => {
+  const ids = activePlayerSeatIds(snapshot);
+  const mySeat = snapshot.mySeatId && isPlayerSeatId(snapshot.mySeatId) && ids.includes(snapshot.mySeatId) ? snapshot.mySeatId : null;
+  const slots = ringSlots(ids.length, mySeat ? ids.indexOf(mySeat) : 0);
+  return ids.map((seatId, i) => {
     const seat = snapshot.seats.find((x) => x.seatId === seatId);
     const playerId = seat?.occupantPlayerId ?? null;
     const member = playerId ? (room.members.find((m) => m.playerId === playerId) ?? null) : null;
     const name = seat?.occupantNickname ?? member?.nickname ?? '空席';
-    const tint = tintOf(seat?.colorIndex ?? member?.colorIndex ?? PLAYER_SEAT_IDS.indexOf(seatId));
+    const tint = tintOf(seat?.colorIndex ?? member?.colorIndex ?? i);
     return {
       seatId,
-      position: positionOf(seatId),
+      seatNo: i + 1,
+      slot: slots[i]!,
       playerId,
       name,
       initial: playerId ? initialOf(name) : '',
@@ -116,6 +132,13 @@ export function layoutSeats(snapshot: WerewolfSnapshot, room: PublicRoomMeta): S
 export function seatLabel(seatId: SeatId, seats: readonly SeatInfo[]): string {
   if (isCenterSeatId(seatId)) return CENTER_LABEL[seatId];
   return seats.find((s) => s.seatId === seatId)?.name ?? '';
+}
+
+// ------------------------------------------------------------------ 身份池配置
+
+/** 配置面板按房间人数计算目标身份数（3–10 人，少于 3 人按 3 人预览，与服务端大厅席位数一致）。 */
+export function configPlayerCount(room: Pick<PublicRoomMeta, 'members'>): number {
+  return Math.max(3, Math.min(10, room.members.length));
 }
 
 // ------------------------------------------------------------------ 可点目标与意图
@@ -134,9 +157,11 @@ export interface Interaction {
   readonly need: number;
   /** 当前操作提示（界面文案）。 */
   readonly promptZh: string | null;
+  /** 无需选目标、点一下即可提交的确认动作（狼人 / 爪牙 / 守夜人互认，失眠者自查）。 */
+  readonly confirm: { readonly action: NightActionPayload; readonly label: string } | null;
 }
 
-const NONE: Interaction = { legal: new Set(), intent: () => ({ kind: 'none' }), need: 0, promptZh: null };
+const NONE: Interaction = { legal: new Set(), intent: () => ({ kind: 'none' }), need: 0, promptZh: null, confirm: null };
 
 export function interactionFor(snapshot: WerewolfSnapshot, seats: readonly SeatInfo[], draft: readonly SeatId[]): Interaction {
   const mySeat = snapshot.mySeatId;
@@ -144,6 +169,7 @@ export function interactionFor(snapshot: WerewolfSnapshot, seats: readonly SeatI
 
   if (snapshot.phase === 'VOTING' && snapshot.myVoteTargetSeatId === null && mySeat !== null) {
     return {
+      ...NONE,
       legal: new Set(others),
       intent: (s) => (isPlayerSeatId(s) && s !== mySeat ? { kind: 'aim', seat: s } : { kind: 'none' }),
       need: 1,
@@ -157,19 +183,27 @@ export function interactionFor(snapshot: WerewolfSnapshot, seats: readonly SeatI
 
   if (allowed.has('LONE_WOLF_PEEK')) {
     return {
+      ...NONE,
       legal: new Set(CENTER_SEAT_IDS),
       intent: (s) => (isCenterSeatId(s) ? { kind: 'night', action: { actionType: 'LONE_WOLF_PEEK', targetSeatId: s } } : { kind: 'none' }),
       need: 1,
-      promptZh: '你是孤狼：查验一个中央封印',
+      promptZh: '你是孤狼：查看一个中央席',
     };
   }
   if (allowed.has('VIEW_FELLOW_WOLVES')) {
-    return { ...NONE, promptZh: '已标出狼同伴，确认后闭眼' };
+    return { ...NONE, promptZh: '已标出狼同伴，确认后闭眼', confirm: { action: { actionType: 'VIEW_FELLOW_WOLVES' }, label: '确认' } };
+  }
+  if (allowed.has('VIEW_WOLVES_AS_MINION')) {
+    return { ...NONE, promptZh: '已标出在场狼人，记住后闭眼', confirm: { action: { actionType: 'VIEW_WOLVES_AS_MINION' }, label: '记住了' } };
+  }
+  if (allowed.has('VIEW_FELLOW_MASONS')) {
+    return { ...NONE, promptZh: '已标出守夜人同伴，确认后闭眼', confirm: { action: { actionType: 'VIEW_FELLOW_MASONS' }, label: '确认' } };
   }
   if (allowed.has('VIEW_PLAYER_CARD') || allowed.has('VIEW_TWO_CENTER_CARDS')) {
     const firstCenter = draft.find(isCenterSeatId);
     if (firstCenter && allowed.has('VIEW_TWO_CENTER_CARDS')) {
       return {
+        ...NONE,
         legal: new Set<SeatId>(CENTER_SEAT_IDS),
         intent: (s) => {
           if (s === firstCenter) return { kind: 'undraft', seat: s };
@@ -178,7 +212,7 @@ export function interactionFor(snapshot: WerewolfSnapshot, seats: readonly SeatI
             : { kind: 'none' };
         },
         need: 2,
-        promptZh: '再选一个封印',
+        promptZh: '再选一个中央席',
       };
     }
     const legal = new Set<SeatId>([
@@ -186,6 +220,7 @@ export function interactionFor(snapshot: WerewolfSnapshot, seats: readonly SeatI
       ...(allowed.has('VIEW_TWO_CENTER_CARDS') ? CENTER_SEAT_IDS : []),
     ]);
     return {
+      ...NONE,
       legal,
       intent: (s) => {
         if (isCenterSeatId(s)) return { kind: 'draft', seat: s };
@@ -194,11 +229,12 @@ export function interactionFor(snapshot: WerewolfSnapshot, seats: readonly SeatI
           : { kind: 'none' };
       },
       need: 1,
-      promptZh: '查验 1 位玩家或 2 个封印',
+      promptZh: '查验 1 位玩家或 2 个中央席',
     };
   }
   if (allowed.has('SWAP_WITH_PLAYER_THEN_PEEK')) {
     return {
+      ...NONE,
       legal: new Set(others),
       intent: (s) =>
         isPlayerSeatId(s) && s !== mySeat
@@ -212,6 +248,7 @@ export function interactionFor(snapshot: WerewolfSnapshot, seats: readonly SeatI
     const first = draft.find(isPlayerSeatId);
     if (first) {
       return {
+        ...NONE,
         legal: new Set(others),
         intent: (s) => {
           if (s === first) return { kind: 'undraft', seat: s };
@@ -224,10 +261,31 @@ export function interactionFor(snapshot: WerewolfSnapshot, seats: readonly SeatI
       };
     }
     return {
+      ...NONE,
       legal: new Set(others),
       intent: (s) => (isPlayerSeatId(s) && s !== mySeat ? { kind: 'draft', seat: s } : { kind: 'none' }),
       need: 2,
       promptZh: '依次选两位对手调换身份',
+    };
+  }
+  if (allowed.has('SWAP_WITH_CENTER_BLIND')) {
+    return {
+      ...NONE,
+      legal: new Set<SeatId>(CENTER_SEAT_IDS),
+      intent: (s) => (isCenterSeatId(s) ? { kind: 'night', action: { actionType: 'SWAP_WITH_CENTER_BLIND', targetSeatId: s } } : { kind: 'none' }),
+      need: 1,
+      promptZh: '选一个中央席与自己盲换',
+    };
+  }
+  if (allowed.has('PEEK_OWN_CARD') && mySeat !== null) {
+    const action: NightActionPayload = { actionType: 'PEEK_OWN_CARD' };
+    return {
+      ...NONE,
+      legal: new Set<SeatId>([mySeat]),
+      intent: (s) => (s === mySeat ? { kind: 'night', action } : { kind: 'none' }),
+      need: 1,
+      promptZh: '点自己的席位，看看现在的身份',
+      confirm: { action, label: '查看' },
     };
   }
   return { ...NONE, promptZh: '本回合可以跳过' };
@@ -236,7 +294,7 @@ export function interactionFor(snapshot: WerewolfSnapshot, seats: readonly SeatI
 // ------------------------------------------------------------------ 夜晚记忆
 
 const LATER = '，之后可能又被调换';
-const SWAP_PHASES: readonly NightPhaseId[] = ['PHASE_ROBBER', 'PHASE_TROUBLEMAKER'];
+const SWAP_PHASES: readonly NightPhaseId[] = ['PHASE_ROBBER', 'PHASE_TROUBLEMAKER', 'PHASE_DRUNK'];
 
 /** 该记录涉及的玩家席位在之后的公开日程里是否还可能被调换。 */
 export function mayHaveChanged(record: KnowledgeRecord, schedule: readonly NightPhaseId[]): boolean {
@@ -244,7 +302,36 @@ export function mayHaveChanged(record: KnowledgeRecord, schedule: readonly Night
   return schedule.slice(idx + 1).some((p) => SWAP_PHASES.includes(p));
 }
 
-/** 附着在席位 / 封印旁、只有本人可见的观测印记。 */
+/**
+ * 从「…「甲、乙」…」形式的记录里找出对应玩家：在 candidates 中找一组（至多 3 人、任意顺序）以「、」连接后
+ * 与引号内文本完全相等的玩家。没有引号（例如场上无同伴）或对不上时返回空数组。
+ */
+export function namedPlayersIn(summary: string, candidates: readonly SeatInfo[]): string[] {
+  const start = summary.indexOf('「');
+  const end = summary.lastIndexOf('」');
+  if (start < 0 || end <= start) return [];
+  const inner = summary.slice(start + 1, end);
+  const pool = candidates.filter((s) => s.playerId !== null);
+  const pick = (chosen: readonly SeatInfo[]): readonly SeatInfo[] | null => {
+    const joined = chosen.map((s) => s.name).join('、');
+    if (chosen.length > 0 && joined === inner) return chosen;
+    if (chosen.length >= 3 || !inner.startsWith(joined)) return null;
+    for (const s of pool) {
+      if (chosen.includes(s)) continue;
+      const hit = pick([...chosen, s]);
+      if (hit) return hit;
+    }
+    return null;
+  };
+  return (pick([]) ?? []).map((s) => s.playerId!);
+}
+
+/** 狼同伴：优先用狼人回合窗口给出的结构化 ID；窗口关闭后（例如断线重连）按记录里的昵称精确匹配。 */
+function wolfAlliesOf(k: KnowledgeRecord, ctx: MemoryContext, others: readonly SeatInfo[]): readonly string[] {
+  return ctx.wolfAllyPlayerIds.length > 0 ? ctx.wolfAllyPlayerIds : namedPlayersIn(k.summaryZh, others);
+}
+
+/** 附着在席位 / 中央席旁、只有本人可见的观测印记。 */
 export interface Sticker {
   readonly role?: RoleId;
   readonly icon: 'eye' | 'swap';
@@ -261,17 +348,47 @@ export interface MemoryContext {
   readonly wolfAllyPlayerIds: readonly string[];
 }
 
+export type AllyKind = 'wolf' | 'mason';
+
+/** 本人夜里确认过的同伴席位：狼同伴 / 爪牙看到的狼人（都按狼标），守夜人同伴（按守夜人标）。 */
+export function alliesFrom(knowledge: readonly KnowledgeRecord[], ctx: MemoryContext): { seat: PlayerSeatId; kind: AllyKind }[] {
+  const others = ctx.seats.filter((s) => s.seatId !== ctx.mySeat);
+  const out: { seat: PlayerSeatId; kind: AllyKind }[] = [];
+  const add = (pids: readonly string[], kind: AllyKind) => {
+    for (const pid of pids) {
+      const seat = others.find((s) => s.playerId === pid);
+      if (seat && !out.some((o) => o.seat === seat.seatId)) out.push({ seat: seat.seatId, kind });
+    }
+  };
+  for (const k of knowledge) {
+    if (k.kind === 'WOLF_ALLIES') add(wolfAlliesOf(k, ctx, others), 'wolf');
+    if (k.kind === 'MINION_WOLVES') add(namedPlayersIn(k.summaryZh, others), 'wolf');
+    if (k.kind === 'MASON_ALLIES') add(namedPlayersIn(k.summaryZh, others), 'mason');
+  }
+  return out;
+}
+
 export function stickersFrom(knowledge: readonly KnowledgeRecord[], ctx: MemoryContext): Partial<Record<SeatId, Sticker>> {
   const out: Partial<Record<SeatId, Sticker>> = {};
   const name = (s: SeatId) => seatLabel(s, ctx.seats);
+  const others = ctx.seats.filter((s) => s.seatId !== ctx.mySeat);
+  const mark = (pids: readonly string[], role: RoleId, tip: string, flag: boolean) => {
+    for (const pid of pids) {
+      const seat = ctx.seats.find((s) => s.playerId === pid);
+      if (seat) out[seat.seatId] = { role, icon: 'eye', mayChange: flag, tip: `${tip}${flag ? LATER : ''}` };
+    }
+  };
   for (const k of knowledge) {
     const flag = mayHaveChanged(k, ctx.schedule);
     switch (k.kind) {
       case 'WOLF_ALLIES':
-        for (const pid of ctx.wolfAllyPlayerIds) {
-          const seat = ctx.seats.find((s) => s.playerId === pid);
-          if (seat) out[seat.seatId] = { role: 'WEREWOLF', icon: 'eye', mayChange: flag, tip: `开局时是狼同伴${flag ? LATER : ''}` };
-        }
+        mark(wolfAlliesOf(k, ctx, others), 'WEREWOLF', '开局时是狼同伴', flag);
+        break;
+      case 'MINION_WOLVES':
+        mark(namedPlayersIn(k.summaryZh, others), 'WEREWOLF', '开局时是狼人', flag);
+        break;
+      case 'MASON_ALLIES':
+        mark(namedPlayersIn(k.summaryZh, others), 'MASON', '开局时是守夜人同伴', flag);
         break;
       case 'LONE_WOLF_PEEK':
       case 'SEER_CENTER_PEEK':
@@ -311,6 +428,28 @@ export function stickersFrom(knowledge: readonly KnowledgeRecord[], ctx: MemoryC
         }
         break;
       }
+      case 'DRUNK_SWAP': {
+        const center = k.swappedSeats?.find(isCenterSeatId);
+        if (center && ctx.mySeat) {
+          out[ctx.mySeat] = { icon: 'swap', mayChange: flag, tip: `你与${name(center)}盲换了身份，新身份未知${flag ? LATER : ''}` };
+          if (ctx.myInitialRole) {
+            out[center] = { role: ctx.myInitialRole, icon: 'swap', mayChange: false, tip: `${name(center)}现在是你换出的${roleName(ctx.myInitialRole)}` };
+          }
+        }
+        break;
+      }
+      case 'INSOMNIAC_PEEK': {
+        const seen = k.observedCards[0];
+        if (seen) {
+          out[seen.seatId] = {
+            role: seen.roleId,
+            icon: 'eye',
+            mayChange: false,
+            tip: seen.roleId === 'INSOMNIAC' ? '天亮前查看：你仍是失眠者' : `天亮前查看：你已变成${roleName(seen.roleId)}`,
+          };
+        }
+        break;
+      }
       case 'SKIPPED':
         break;
     }
@@ -321,38 +460,55 @@ export function stickersFrom(knowledge: readonly KnowledgeRecord[], ctx: MemoryC
 /** 底部记忆胶囊。 */
 export type MemoryChip =
   | { readonly key: string; readonly kind: 'seen'; readonly seats: SeatId[]; readonly roles: RoleId[]; readonly mayChange: boolean; readonly tip: string }
-  | { readonly key: string; readonly kind: 'allies'; readonly allies: string[]; readonly tip: string }
+  | { readonly key: string; readonly kind: 'allies'; readonly role: RoleId; readonly allies: string[]; readonly tip: string }
   | { readonly key: string; readonly kind: 'robbed'; readonly from: SeatId | null; readonly got: RoleId; readonly mayChange: boolean; readonly tip: string }
   | { readonly key: string; readonly kind: 'troubled'; readonly a: SeatId; readonly b: SeatId; readonly tip: string }
+  | { readonly key: string; readonly kind: 'drunk'; readonly center: CenterSeatId; readonly tip: string }
   | { readonly key: string; readonly kind: 'skipped'; readonly tip: string };
 
 export function chipsFrom(knowledge: readonly KnowledgeRecord[], ctx: MemoryContext): MemoryChip[] {
   const name = (s: SeatId) => seatLabel(s, ctx.seats);
+  const nameOf = (pid: string) => ctx.seats.find((s) => s.playerId === pid)?.name ?? '';
+  const others = ctx.seats.filter((s) => s.seatId !== ctx.mySeat);
   const out: MemoryChip[] = [];
   for (const k of knowledge) {
     const flag = mayHaveChanged(k, ctx.schedule);
     switch (k.kind) {
       case 'WOLF_ALLIES': {
-        // 服务端狼同伴记录只附带昵称文案（不含桌游原词），无结构化同伴 ID 时直接用它作提示
-        const allies = ctx.wolfAllyPlayerIds;
-        const tip =
-          allies.length > 0
-            ? `狼同伴：${allies.map((pid) => ctx.seats.find((s) => s.playerId === pid)?.name ?? '').join('、')}`
-            : k.summaryZh;
-        out.push({ key: k.id, kind: 'allies', allies: [...allies], tip });
+        const allies = wolfAlliesOf(k, ctx, others);
+        const tip = allies.length > 0 ? `狼同伴：${allies.map(nameOf).join('、')}` : '已与狼同伴互认';
+        out.push({ key: k.id, kind: 'allies', role: 'WEREWOLF', allies: [...allies], tip });
+        break;
+      }
+      case 'MINION_WOLVES': {
+        const wolves = namedPlayersIn(k.summaryZh, others);
+        const none = k.summaryZh.indexOf('「') < 0;
+        const tip = wolves.length > 0 ? `在场狼人：${wolves.map(nameOf).join('、')}` : none ? '场上没有狼人：狼人都在中央席' : '已看过在场狼人';
+        out.push({ key: k.id, kind: 'allies', role: 'WEREWOLF', allies: wolves, tip });
+        break;
+      }
+      case 'MASON_ALLIES': {
+        const masons = namedPlayersIn(k.summaryZh, others);
+        const none = k.summaryZh.indexOf('「') < 0;
+        const tip = masons.length > 0 ? `守夜人同伴：${masons.map(nameOf).join('、')}` : none ? '另一名守夜人在中央席，你是唯一守夜人' : '已与守夜人同伴互认';
+        out.push({ key: k.id, kind: 'allies', role: 'MASON', allies: masons, tip });
         break;
       }
       case 'LONE_WOLF_PEEK':
       case 'SEER_PLAYER_PEEK':
-      case 'SEER_CENTER_PEEK': {
-        const change = flag && k.observedCards.some((c) => isPlayerSeatId(c.seatId));
+      case 'SEER_CENTER_PEEK':
+      case 'INSOMNIAC_PEEK': {
+        const change = flag && k.kind !== 'INSOMNIAC_PEEK' && k.observedCards.some((c) => isPlayerSeatId(c.seatId));
         out.push({
           key: k.id,
           kind: 'seen',
           seats: k.observedCards.map((c) => c.seatId),
           roles: k.observedCards.map((c) => c.roleId),
           mayChange: change,
-          tip: k.observedCards.map((c) => `${name(c.seatId)}是${roleName(c.roleId)}`).join('，') + (change ? LATER : ''),
+          tip:
+            k.kind === 'INSOMNIAC_PEEK'
+              ? `天亮前查看：你现在是${k.observedCards.map((c) => roleName(c.roleId)).join('')}`
+              : k.observedCards.map((c) => `${name(c.seatId)}是${roleName(c.roleId)}`).join('，') + (change ? LATER : ''),
         });
         break;
       }
@@ -377,6 +533,11 @@ export function chipsFrom(knowledge: readonly KnowledgeRecord[], ctx: MemoryCont
           out.push({ key: k.id, kind: 'troubled', a, b, tip: `调换了${name(a)}和${name(b)}的身份，未见内容` });
         }
         break;
+      case 'DRUNK_SWAP': {
+        const center = k.swappedSeats?.find(isCenterSeatId);
+        if (center) out.push({ key: k.id, kind: 'drunk', center, tip: `与${name(center)}盲换了身份，新身份未知` });
+        break;
+      }
       case 'SKIPPED':
         out.push({ key: k.id, kind: 'skipped', tip: '本回合你选择了跳过' });
         break;
@@ -391,7 +552,14 @@ export interface RevealSwap {
   readonly a: SeatId;
   readonly b: SeatId;
   readonly byPlayerId: string;
-  readonly byRole: 'ROBBER' | 'TROUBLEMAKER';
+  readonly byRole: 'ROBBER' | 'TROUBLEMAKER' | 'DRUNK';
+  readonly order: number;
+}
+
+/** 猎人连带出局：hunter 出局时，他投票指向的 target 随之出局（可链式）。 */
+export interface RevealHunterShot {
+  readonly hunter: SeatId;
+  readonly target: SeatId;
   readonly order: number;
 }
 
@@ -399,10 +567,13 @@ export interface RevealView {
   readonly initialRole: Record<SeatId, RoleId>;
   readonly currentRole: Record<SeatId, RoleId>;
   readonly swaps: readonly RevealSwap[];
+  readonly hunterShots: readonly RevealHunterShot[];
   /** 投票人席位 → 被投席位（弃票为 null）。 */
   readonly votes: Partial<Record<PlayerSeatId, SeatId | null>>;
   readonly deadSeats: readonly SeatId[];
+  readonly winningTeams: readonly WinStrategy[];
   readonly winnerPlayerIds: ReadonlySet<string>;
+  readonly tannerWon: boolean;
   readonly titleZh: string;
   readonly reasonZh: string;
   readonly emblem: RoleId | null;
@@ -426,30 +597,52 @@ export function revealFrom(snapshot: WerewolfSnapshot, seats: readonly SeatInfo[
   const swaps = [...res.swapHistory]
     .sort((x, y) => x.order - y.order)
     .map((s) => ({ a: s.fromSeatId, b: s.toSeatId, byPlayerId: s.actorPlayerId, byRole: s.actorInitialRole, order: s.order }));
+  const hunterShots: RevealHunterShot[] = [];
+  (res.hunterKillChain ?? []).forEach((h, i) => {
+    const hunter = seatOfPlayer(h.hunterPlayerId);
+    if (hunter) hunterShots.push({ hunter, target: h.targetSeatId, order: i + 1 });
+  });
 
-  const villageWins = res.winningTeams.includes('STRAT_VILLAGE');
-  const wolfWins = res.winningTeams.includes('STRAT_WEREWOLF');
-  const titleZh = res.winningTeams.length === 0 ? '无人获胜' : `${res.winningTeams.map((t) => TEAM_LABELS[t]).join('、')}获胜`;
-  const emblem: RoleId | null = villageWins && !wolfWins ? 'VILLAGER' : wolfWins && !villageWins ? 'WEREWOLF' : null;
+  const teams = res.winningTeams;
+  const villageWins = teams.includes('STRAT_VILLAGE');
+  const wolfWins = teams.includes('STRAT_WEREWOLF');
+  const tannerWon = teams.includes('STRAT_TANNER');
+  const titleZh = teams.length === 0 ? '无人获胜' : `${teams.map((t) => TEAM_LABELS[t]).join('、')}获胜`;
+  const emblem: RoleId | null = tannerWon ? 'TANNER' : villageWins && !wolfWins ? 'VILLAGER' : wolfWins && !villageWins ? 'WEREWOLF' : null;
 
-  const wolvesInPlay = PLAYER_SEAT_IDS.some((s) => currentRole[s] === 'WEREWOLF');
+  const playerSeatIds = seats.map((s) => s.seatId);
+  const wolvesInPlay = playerSeatIds.some((s) => currentRole[s] === 'WEREWOLF');
+  const wolfDied = res.deadSeatIds.some((s) => currentRole[s] === 'WEREWOLF');
+  const tannerDied = res.deadSeatIds.some((s) => currentRole[s] === 'TANNER');
   const deadNames = res.deadSeatIds.map((s) => seatLabel(s, seats)).join('、');
+  const hunterNote = hunterShots.length
+    ? `；猎人${hunterShots.map((h) => `${seatLabel(h.hunter, seats)}带走了${seatLabel(h.target, seats)}`).join('，')}`
+    : '';
   let reasonZh: string;
-  if (res.deadSeatIds.length === 0) reasonZh = wolvesInPlay ? '无人出局，狼人藏住了' : '狼人都在中央封印，无人出局';
-  else if (!wolvesInPlay) reasonZh = `狼人都在中央封印，却投出了${deadNames}`;
-  else reasonZh = `${deadNames}出局，最终身份是${res.deadSeatIds.map((s) => roleName(currentRole[s])).join('、')}`;
+  if (res.deadSeatIds.length === 0) reasonZh = wolvesInPlay ? '无人出局，狼人藏住了' : '狼人都在中央席，无人出局，全员平安';
+  else if (tannerDied) reasonZh = `${deadNames}出局，皮匠如愿${wolfDied ? '，狼人也被投出' : '求死成功'}${hunterNote}`;
+  else if (!wolvesInPlay) reasonZh = `狼人都在中央席，却投出了${deadNames}${hunterNote}`;
+  else reasonZh = `${deadNames}出局，最终身份是${res.deadSeatIds.map((s) => roleName(currentRole[s])).join('、')}${hunterNote}`;
 
   return {
     initialRole,
     currentRole,
     swaps,
+    hunterShots,
     votes,
     deadSeats: res.deadSeatIds,
+    winningTeams: teams,
     winnerPlayerIds: new Set(res.winnerPlayerIds),
+    tannerWon,
     titleZh,
     reasonZh,
     emblem,
   };
+}
+
+/** 结算票数：每个席位收到的票（投票人身份色）。 */
+export function votersOf(reveal: RevealView, seats: readonly SeatInfo[], target: SeatId): string[] {
+  return seats.filter((s) => reveal.votes[s.seatId] === target).map((s) => s.color);
 }
 
 // ------------------------------------------------------------------ 新增夜晚记录 → 揭示动画
@@ -477,6 +670,7 @@ export function cueForRecord(k: KnowledgeRecord, mySeat: SeatId | null): RevealC
     case 'LONE_WOLF_PEEK':
     case 'SEER_PLAYER_PEEK':
     case 'SEER_CENTER_PEEK':
+    case 'INSOMNIAC_PEEK':
       return {
         flash: { seats: k.observedCards.map((c) => c.seatId), roles: k.observedCards.map((c) => c.roleId) },
         flight: null,
@@ -492,6 +686,7 @@ export function cueForRecord(k: KnowledgeRecord, mySeat: SeatId | null): RevealC
       };
     }
     case 'TROUBLEMAKER_SWAP':
+    case 'DRUNK_SWAP':
       return { flash: null, flight: k.swappedSeats ? { a: k.swappedSeats[0], b: k.swappedSeats[1] } : null, afterFlight: null };
     default:
       return { flash: null, flight: null, afterFlight: null };

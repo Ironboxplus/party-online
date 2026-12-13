@@ -10,12 +10,13 @@ import {
   type PlayableGameId,
 } from '@online/shared';
 import { motion } from 'motion/react';
-import { ArrowRight, Clock, Globe, Loader2, Mic, MonitorPlay, Moon, Plug, Plus, Puzzle, Users, X } from 'lucide-react';
+import { ArrowRight, BookOpen, Clock, Globe, Loader2, Mic, MonitorPlay, Moon, Plug, Plus, Puzzle, Users, X } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import { cn } from '../lib/utils';
 import { fetchGameCatalog } from '../net/api';
 import type { WsStatus } from '../net/platform-client';
-import { DrawArt, SpyArt, WerewolfArt } from './GameArt';
+import { GuideSheetHost } from './GameGuideEntry';
+import { ClassicWerewolfArt, DrawArt, SpyArt, WerewolfArt } from './GameArt';
 import { Brand, WebrtcMonitorLink, WsStatusBadge } from './PlatformHeader';
 import { useToast } from './Toast';
 
@@ -27,6 +28,7 @@ interface TileStyle {
 
 const TILE_STYLE: Record<PlayableGameId, TileStyle> = {
   'one-night-werewolf': { art: () => <WerewolfArt />, accent: '#8ea6e6', voice: { icon: <Moon className="size-3.5" />, text: '夜晚自动禁言' } },
+  'classic-werewolf': { art: () => <ClassicWerewolfArt />, accent: '#e0703f', voice: { icon: <Moon className="size-3.5" />, text: '夜晚禁言 · 亡灵静音' } },
   spyfall: { art: () => <SpyArt />, accent: '#6fe0c8', voice: { icon: <Mic className="size-3.5" />, text: '自由语音' } },
   'draw-guess': { art: () => <DrawArt />, accent: '#f0a35e', voice: { icon: <Mic className="size-3.5" />, text: '自由语音' } },
 };
@@ -50,6 +52,8 @@ export function LobbyView(props: LobbyViewProps) {
   const say = useToast();
   const [catalog, setCatalog] = useState<readonly GamePluginMetadata[]>(GAME_CATALOG);
   const [nickError, setNickError] = useState(false);
+  const [guideFor, setGuideFor] = useState<PlayableGameId | null>(null);
+  const [guideOpen, setGuideOpen] = useState(false);
 
   useEffect(() => {
     const ac = new AbortController();
@@ -102,7 +106,7 @@ export function LobbyView(props: LobbyViewProps) {
           <h1 className="text-[18px] font-bold tracking-wider text-ivory-50 md:text-[20px]">游戏</h1>
           <span className="tabular font-mono text-[12px] text-ivory-200/45">{playable.length}</span>
         </div>
-        <div className="grid gap-3 md:grid-cols-3 md:gap-4">
+        <div className="grid gap-3 md:grid-cols-2 md:gap-4 xl:grid-cols-4">
           {playable.map((g, i) => (
             <GameTile
               key={g.id}
@@ -111,6 +115,10 @@ export function LobbyView(props: LobbyViewProps) {
               busy={props.pending === 'create'}
               onCreate={() => {
                 if (requireNickname()) props.onCreate(g.id);
+              }}
+              onGuide={() => {
+                setGuideFor(g.id);
+                setGuideOpen(true);
               }}
             />
           ))}
@@ -124,6 +132,7 @@ export function LobbyView(props: LobbyViewProps) {
           }}
         />
       </div>
+      <GuideSheetHost gameId={guideFor} open={guideOpen} onOpenChange={setGuideOpen} />
     </div>
   );
 }
@@ -155,11 +164,13 @@ function GameTile({
   index,
   busy,
   onCreate,
+  onGuide,
 }: {
   game: GamePluginMetadata & { id: PlayableGameId };
   index: number;
   busy: boolean;
   onCreate: () => void;
+  onGuide: () => void;
 }) {
   const style = TILE_STYLE[game.id];
   return (
@@ -190,17 +201,32 @@ function GameTile({
           <Meta icon={<Clock className="size-3.5" />}>约 {game.estimatedMinutes} 分钟</Meta>
           <Meta icon={style.voice.icon}>{style.voice.text}</Meta>
         </div>
-        <button
-          type="button"
-          data-testid={`create-room-${game.id}`}
-          onClick={onCreate}
-          disabled={busy}
-          aria-label={`创建${game.name}房间`}
-          className="mt-auto flex h-10 items-center justify-center gap-1.5 rounded-xl bg-ivory-50 text-[14px] font-bold text-base-950 shadow-md transition hover:brightness-105 active:scale-[0.98] disabled:opacity-60"
-        >
-          {busy ? <Loader2 className="size-4 animate-spin" /> : <Plus className="size-4" strokeWidth={3} />}
-          创建房间
-        </button>
+        <div className="mt-auto flex min-w-0 gap-2">
+          <button
+            type="button"
+            data-testid={`lobby-guide-${game.id}`}
+            onClick={onGuide}
+            aria-label={`${game.name}玩法教程`}
+            className="flex h-10 shrink-0 items-center justify-center gap-1 rounded-xl px-3 text-[13px] font-semibold text-ivory-100 ring-1 ring-ivory-200/20 transition hover:bg-base-950/40 hover:text-ivory-50 active:scale-[0.98]"
+          >
+            <BookOpen className="size-4" style={{ color: style.accent }} />
+            玩法教程
+          </button>
+          {/* create-game-* 为大厅入口别名；create-room-* 保留给既有端到端用例 */}
+          <div data-testid={`create-game-${game.id}`} className="flex min-w-0 flex-1">
+            <button
+              type="button"
+              data-testid={`create-room-${game.id}`}
+              onClick={onCreate}
+              disabled={busy}
+              aria-label={`创建${game.name}房间`}
+              className="flex h-10 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-xl bg-ivory-50 text-[14px] font-bold text-base-950 shadow-md transition hover:brightness-105 active:scale-[0.98] disabled:opacity-60"
+            >
+              {busy ? <Loader2 className="size-4 animate-spin" /> : <Plus className="size-4" strokeWidth={3} />}
+              创建房间
+            </button>
+          </div>
+        </div>
       </div>
     </motion.article>
   );

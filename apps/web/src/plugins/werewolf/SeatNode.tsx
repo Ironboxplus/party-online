@@ -1,10 +1,11 @@
 // 移植自定稿原型 components/SeatNode.tsx：圆形玩家席位仪。
 // 身份色外环 + 圆盘（本人=初始身份纹章；他人=身份色首字剪影），
 // 说话声波环、麦克风状态、就绪勾印、锁票蜡封、观测印记、出局印章都附着在圆环边缘。
+// 圆盘直径由圆台排布按人数档位给出（diameter），与环形几何使用同一份尺寸。
 import type { RoleId } from '@online/shared';
 import { motion } from 'motion/react';
 import { EyeOff, UserPlus } from 'lucide-react';
-import type { CSSProperties, ReactNode } from 'react';
+import type { CSSProperties } from 'react';
 import { cn } from '../../lib/utils';
 import { MicBadge, ReadyMark, SpeakRing, type SeatVoice } from '../../components/SeatMarks';
 import { DeadStamp, InitialBadge, MemoryMark, WaxSeal } from './Marks';
@@ -37,6 +38,8 @@ export interface SeatNodeProps {
   sticker?: Sticker | null;
   dim?: boolean;
   highlight?: boolean;
+  /** 圆盘直径（像素）。 */
+  diameter: number;
   ariaLabel: string;
   onClick?: () => void;
 }
@@ -45,13 +48,14 @@ export function SeatNode(p: SeatNodeProps) {
   const m = p.seat;
   const me = m.isMe;
   const interactive = Boolean(p.onClick);
-  const size = me ? 'size-[82px] md:size-[104px]' : 'size-[74px] md:size-[92px]';
+  const d = p.diameter;
+  const markSize = Math.round(Math.max(22, Math.min(30, d * 0.42)));
   const ring =
     p.face.kind === 'empty'
       ? 'transparent'
       : `conic-gradient(from 210deg, ${m.color}, ${m.color}cc 40%, ${m.color} 70%, ${m.color}aa)`;
   return (
-    <motion.div animate={{ opacity: p.dim ? 0.38 : 1 }} className={cn('relative shrink-0', size)}>
+    <motion.div animate={{ opacity: p.dim ? 0.38 : 1 }} className="relative shrink-0" style={{ width: d, height: d }}>
       <SpeakRing on={p.voice.speaking && !p.voice.nightLock} />
       {p.target === 'legal' && (
         <span className="pointer-events-none absolute -inset-[8px] animate-breathe rounded-full border-2 border-gold shadow-[0_0_22px_4px_rgba(208,173,102,0.4)]" />
@@ -78,10 +82,10 @@ export function SeatNode(p: SeatNodeProps) {
           'relative block size-full rounded-full shadow-[var(--shadow-node)]',
           p.face.kind === 'empty' && 'border-2 border-dashed border-ivory-200/25',
         )}
-        style={{ background: ring, padding: me ? 4 : 3 }}
+        style={{ background: ring, padding: d >= 64 ? (me ? 4 : 3) : 2.5 }}
       >
-        <span className={cn('relative grid size-full place-items-center overflow-hidden rounded-full bg-base-950 p-[3px]', p.dead && 'grayscale-[0.7]')}>
-          <Disc face={p.face} seat={m} />
+        <span className={cn('relative grid size-full place-items-center overflow-hidden rounded-full bg-base-950', d >= 64 ? 'p-[3px]' : 'p-[2px]', p.dead && 'grayscale-[0.7]')}>
+          <Disc face={p.face} seat={m} diameter={d} />
         </span>
       </motion.button>
       {p.face.kind === 'role' && p.face.glowKey !== undefined && <RevealHalo key={p.face.glowKey} />}
@@ -103,12 +107,12 @@ export function SeatNode(p: SeatNodeProps) {
       )}
       {p.initial && (
         <span className="absolute z-20" style={onRim(-135)}>
-          <InitialBadge role={p.initial.role} changed={p.initial.changed} size={30} className="relative" />
+          <InitialBadge role={p.initial.role} changed={p.initial.changed} size={markSize} className="relative" />
         </span>
       )}
       {p.sticker && (
         <span className="absolute z-20" style={onRim(-45)}>
-          <MemoryMark sticker={p.sticker} size={me ? 34 : 30} className="relative" />
+          <MemoryMark sticker={p.sticker} size={me ? markSize + 4 : markSize} className="relative" />
         </span>
       )}
       {p.selectedIndex !== undefined && (
@@ -122,7 +126,7 @@ export function SeatNode(p: SeatNodeProps) {
   );
 }
 
-function Disc({ face, seat }: { face: SeatFace; seat: SeatInfo }) {
+function Disc({ face, seat, diameter }: { face: SeatFace; seat: SeatInfo; diameter: number }) {
   if (face.kind === 'role') {
     return (
       <motion.span
@@ -132,14 +136,14 @@ function Disc({ face, seat }: { face: SeatFace; seat: SeatInfo }) {
         transition={{ type: 'spring', stiffness: 200, damping: 16 }}
         className="relative block size-full"
       >
-        <RoleToken role={face.role} size={96} className="size-full" />
+        <RoleToken role={face.role} size={diameter} className="size-full" />
       </motion.span>
     );
   }
   if (face.kind === 'empty') {
     return (
       <span className="relative grid size-full place-items-center rounded-full bg-base-900/70">
-        <UserPlus className="size-6 text-ivory-200/40" />
+        <UserPlus className="text-ivory-200/40" style={{ width: diameter * 0.32, height: diameter * 0.32 }} />
       </span>
     );
   }
@@ -150,9 +154,9 @@ function Disc({ face, seat }: { face: SeatFace; seat: SeatInfo }) {
     >
       <Silhouette color={seat.color} />
       {face.kind === 'covered' ? (
-        <EyeOff className="relative size-6 text-ivory-200/70" />
+        <EyeOff className="relative text-ivory-200/70" style={{ width: diameter * 0.3, height: diameter * 0.3 }} />
       ) : (
-        <span className="relative font-serif text-[24px] font-bold md:text-[30px]" style={{ color: seat.color }}>
+        <span className="relative font-serif font-bold leading-none" style={{ color: seat.color, fontSize: Math.round(diameter * 0.32) }}>
           {seat.initial}
         </span>
       )}
@@ -179,13 +183,5 @@ export function RevealHalo() {
       animate={{ boxShadow: '0 0 0 18px rgba(208,173,102,0)', opacity: 0 }}
       transition={{ duration: 1.1, ease: 'easeOut' }}
     />
-  );
-}
-
-export function SeatColumn({ children, className, anchorId }: { children: ReactNode; className?: string; anchorId: string }) {
-  return (
-    <div data-seat={anchorId} className={cn('absolute z-10 flex w-max -translate-x-1/2 -translate-y-1/2 flex-col items-center gap-2', className)}>
-      {children}
-    </div>
   );
 }

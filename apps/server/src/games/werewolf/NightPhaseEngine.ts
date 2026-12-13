@@ -1,13 +1,14 @@
 /**
- * 一夜狼人杀固定公开日程夜晚引擎。
+ * 一夜终极狼人杀（3–10 人全角色版）固定公开日程夜晚引擎。
  *
- * 根因修复保障（杜绝一切频道泄露与时序泄露）：
- * 1. 严格按 publicNightSchedule 依次走完所有阶段，即使该角色全在中央牌也绝不跳过；
- * 2. 每个阶段严格走满固定公开时长 durationMs，孤狼不加时、全员提前提交也不提前切阶段；
+ * 根因修复与扩展保障：
+ * 1. 严格按固定公开日程 PHASE_WEREWOLVES -> PHASE_MINION -> PHASE_MASON -> PHASE_SEER ->
+ *    PHASE_ROBBER -> PHASE_TROUBLEMAKER -> PHASE_DRUNK -> PHASE_INSOMNIAC 走完当前 deck 中存在的阶段；
+ * 2. 每个阶段严格走满固定公开时长 durationMs，无论 0/1/2 名行动者、无论是否提前提交均不跳阶段、不加时、不缩短；
  * 3. 绝不向全房广播 player_acted 或 actingPlayerId，提交后仅向操作者本人单播回执与线索；
- * 4. 完整支持孤狼 LONE_WOLF_PEEK、预言家查 1 玩家/2 中央、强盗换牌快照、捣蛋鬼盲换、SKIP_ACTION；
- * 5. 强盗记录的是换牌瞬间的新身份快照，后续捣蛋鬼交换仅修改 seats，绝不回溯改写强盗记忆；
- * 6. 房主断线不暂停夜晚。
+ * 4. 完整支持 11 角色：孤狼/双狼、爪牙（见所有初始狼人）、守夜人（互认）、预言家、强盗（记录快照不被覆写）、
+ *    捣蛋鬼（盲换 2 其他玩家）、酒鬼（与中央牌盲换不看牌）、失眠者（最后查看自身当前底牌）与 SKIP_ACTION；
+ * 5. 房主断线绝不暂停夜晚。
  */
 
 import crypto from 'node:crypto';
@@ -97,7 +98,7 @@ export class NightPhaseEngine {
     this.state.phaseStartedAt = now;
     this.state.phaseEndsAt = endsAt;
 
-    // 若为狼人回合且场上恰好有 2 名狼人，自动为双方记入同伴线索（仅本人可见）
+    // 1) 双狼在场：自动向双方私发狼队友线索
     if (
       entry.phaseId === 'PHASE_WEREWOLVES' &&
       entry.eligiblePlayerIds.length >= 2
@@ -106,7 +107,7 @@ export class NightPhaseEngine {
         const allies = entry.eligiblePlayerIds
           .filter((id) => id !== wolfId)
           .map((id) => this.memberNickname(id));
-        const record: KnowledgeRecord = {
+        this.appendKnowledge(wolfId, {
           id: crypto.randomUUID(),
           roundId: this.state.roundId,
           phaseId: entry.phaseId,
@@ -114,8 +115,59 @@ export class NightPhaseEngine {
           summaryZh: `狼人互认：你的狼队友是「${allies.join('、')}」。`,
           observedCards: [],
           timestamp: now,
-        };
-        this.appendKnowledge(wolfId, record);
+        });
+      }
+    }
+
+    // 2) 爪牙回合：自动向爪牙私发所有初始在场狼人身份（官方规则：爪牙看的是初始狼人）
+    if (entry.phaseId === 'PHASE_MINION' && entry.eligiblePlayerIds.length > 0) {
+      const initialWolfPlayerIds: string[] = [];
+      for (const seatId of this.state.activePlayerSeatIds) {
+        const seat = this.state.seats.get(seatId);
+        if (
+          seat?.occupantPlayerId &&
+          this.state.initialRoles.get(seatId) === 'WEREWOLF'
+        ) {
+          initialWolfPlayerIds.push(seat.occupantPlayerId);
+        }
+      }
+      const wolfNames = initialWolfPlayerIds.map((id) =>
+        this.memberNickname(id),
+      );
+      for (const minionId of entry.eligiblePlayerIds) {
+        this.appendKnowledge(minionId, {
+          id: crypto.randomUUID(),
+          roundId: this.state.roundId,
+          phaseId: entry.phaseId,
+          kind: 'MINION_WOLVES',
+          summaryZh:
+            wolfNames.length > 0
+              ? `爪牙情报：本局在场狼人是「${wolfNames.join('、')}」。`
+              : '爪牙情报：本局场上没有狼人（狼人全在中央底牌中），若非你出局且有他人出局即可独赢！',
+          observedCards: [],
+          timestamp: now,
+        });
+      }
+    }
+
+    // 3) 守夜人回合：自动向守夜人私发另一名守夜人同伴
+    if (entry.phaseId === 'PHASE_MASON' && entry.eligiblePlayerIds.length > 0) {
+      for (const masonId of entry.eligiblePlayerIds) {
+        const fellowMasons = entry.eligiblePlayerIds
+          .filter((id) => id !== masonId)
+          .map((id) => this.memberNickname(id));
+        this.appendKnowledge(masonId, {
+          id: crypto.randomUUID(),
+          roundId: this.state.roundId,
+          phaseId: entry.phaseId,
+          kind: 'MASON_ALLIES',
+          summaryZh:
+            fellowMasons.length > 0
+              ? `守夜人互认：你的守夜人同伴是「${fellowMasons.join('、')}」。`
+              : '守夜人互认：另一名守夜人在中央底牌中，你是场上唯一守夜人。',
+          observedCards: [],
+          timestamp: now,
+        });
       }
     }
 
@@ -130,6 +182,15 @@ export class NightPhaseEngine {
     // 无论场上 0/1/2 名行动者、无论是否提前提交，均严格走满固定公开时长
     this.phaseTimer = setTimeout(() => {
       this.phaseTimer = null;
+      // 失眠者是夜晚最后一个唤醒角色：若未主动点击查验，在阶段结束瞬间自动补发其当前席位底牌
+      if (entry.phaseId === 'PHASE_INSOMNIAC') {
+        for (const insomniacId of entry.eligiblePlayerIds) {
+          if (!entry.submittedPlayerIds.has(insomniacId)) {
+            this.recordInsomniacPeek(entry, insomniacId, Date.now());
+            entry.submittedPlayerIds.add(insomniacId);
+          }
+        }
+      }
       this.openPhaseAt(index + 1);
     }, entry.durationMs);
   }
@@ -195,7 +256,7 @@ export class NightPhaseEngine {
     // 所有合法行动者均可选择 SKIP_ACTION
     if (action.actionType === 'SKIP_ACTION') {
       entry.submittedPlayerIds.add(playerId);
-      const record: KnowledgeRecord = {
+      this.appendKnowledge(playerId, {
         id: crypto.randomUUID(),
         roundId: this.state.roundId,
         phaseId: entry.phaseId,
@@ -203,8 +264,7 @@ export class NightPhaseEngine {
         summaryZh: '本回合你选择了跳过行动。',
         observedCards: [],
         timestamp: now,
-      };
-      this.appendKnowledge(playerId, record);
+      });
       this.callbacks.onActorStateUpdated(playerId);
       return { ok: true, messageZh: '已确认跳过本回合行动' };
     }
@@ -213,6 +273,26 @@ export class NightPhaseEngine {
     switch (entry.phaseId) {
       case 'PHASE_WEREWOLVES':
         outcome = this.handleWerewolfAction(entry, playerId, action, now);
+        break;
+      case 'PHASE_MINION':
+        outcome =
+          action.actionType === 'VIEW_WOLVES_AS_MINION'
+            ? { ok: true, messageZh: '已确认狼人情报' }
+            : {
+                ok: false,
+                code: 'WRONG_ACTION_TYPE',
+                messageZh: ERROR_MESSAGES.WRONG_ACTION_TYPE,
+              };
+        break;
+      case 'PHASE_MASON':
+        outcome =
+          action.actionType === 'VIEW_FELLOW_MASONS'
+            ? { ok: true, messageZh: '已确认守夜人同伴信息' }
+            : {
+                ok: false,
+                code: 'WRONG_ACTION_TYPE',
+                messageZh: ERROR_MESSAGES.WRONG_ACTION_TYPE,
+              };
         break;
       case 'PHASE_SEER':
         outcome = this.handleSeerAction(entry, playerId, mySeatId, action, now);
@@ -228,6 +308,12 @@ export class NightPhaseEngine {
           action,
           now,
         );
+        break;
+      case 'PHASE_DRUNK':
+        outcome = this.handleDrunkAction(entry, playerId, mySeatId, action, now);
+        break;
+      case 'PHASE_INSOMNIAC':
+        outcome = this.handleInsomniacAction(entry, playerId, action, now);
         break;
     }
 
@@ -274,7 +360,7 @@ export class NightPhaseEngine {
       const roleId = targetSeat.currentRoleId;
       const roleName = ROLE_DICTIONARY[roleId].nameZh;
       const seatLabel = SEAT_LABELS_ZH[action.targetSeatId];
-      const record: KnowledgeRecord = {
+      this.appendKnowledge(playerId, {
         id: crypto.randomUUID(),
         roundId: this.state.roundId,
         phaseId: entry.phaseId,
@@ -282,12 +368,10 @@ export class NightPhaseEngine {
         summaryZh: `孤狼查验：${seatLabel}是「${roleName}」。`,
         observedCards: [{ seatId: action.targetSeatId, roleId }],
         timestamp: now,
-      };
-      this.appendKnowledge(playerId, record);
+      });
       return { ok: true, messageZh: `已查验${seatLabel}：${roleName}` };
     }
 
-    // 双狼在场：仅允许确认同伴信息，不允许孤狼看中央牌
     if (action.actionType !== 'VIEW_FELLOW_WOLVES') {
       return {
         ok: false,
@@ -332,7 +416,7 @@ export class NightPhaseEngine {
       const roleId = targetSeat.currentRoleId;
       const roleName = ROLE_DICTIONARY[roleId].nameZh;
       const targetNick = this.memberNickname(targetSeat.occupantPlayerId);
-      const record: KnowledgeRecord = {
+      this.appendKnowledge(playerId, {
         id: crypto.randomUUID(),
         roundId: this.state.roundId,
         phaseId: entry.phaseId,
@@ -340,8 +424,7 @@ export class NightPhaseEngine {
         summaryZh: `预言家查验：「${targetNick}」的底牌是「${roleName}」。`,
         observedCards: [{ seatId: action.targetSeatId, roleId }],
         timestamp: now,
-      };
-      this.appendKnowledge(playerId, record);
+      });
       return { ok: true, messageZh: `已查验「${targetNick}」：${roleName}` };
     }
 
@@ -374,7 +457,7 @@ export class NightPhaseEngine {
 
       const role1 = seat1.currentRoleId;
       const role2 = seat2.currentRoleId;
-      const record: KnowledgeRecord = {
+      this.appendKnowledge(playerId, {
         id: crypto.randomUUID(),
         roundId: this.state.roundId,
         phaseId: entry.phaseId,
@@ -385,8 +468,7 @@ export class NightPhaseEngine {
           { seatId: targetSeatId2, roleId: role2 },
         ],
         timestamp: now,
-      };
-      this.appendKnowledge(playerId, record);
+      });
       return { ok: true, messageZh: '已查验两张中央底牌' };
     }
 
@@ -436,7 +518,6 @@ export class NightPhaseEngine {
       };
     }
 
-    // 交换第二层 seats 底牌（绝不修改第一层 initialRoles）
     const prevMyRole = mySeat.currentRoleId;
     const swappedNewRole = targetSeat.currentRoleId;
     mySeat.currentRoleId = swappedNewRole;
@@ -456,8 +537,7 @@ export class NightPhaseEngine {
       descriptionZh: `「${myNick}」（强盗）与「${targetNick}」交换了底牌`,
     });
 
-    // 记录不可变快照：后续若被捣蛋鬼再换，此记忆不受回溯覆写
-    const record: KnowledgeRecord = {
+    this.appendKnowledge(playerId, {
       id: crypto.randomUUID(),
       roundId: this.state.roundId,
       phaseId: entry.phaseId,
@@ -466,8 +546,7 @@ export class NightPhaseEngine {
       observedCards: [{ seatId: mySeatId, roleId: swappedNewRole }],
       swappedSeats: [mySeatId, action.targetSeatId],
       timestamp: now,
-    };
-    this.appendKnowledge(playerId, record);
+    });
 
     return {
       ok: true,
@@ -528,7 +607,6 @@ export class NightPhaseEngine {
       };
     }
 
-    // 盲换两位其他玩家的第二层底牌
     const tempRole = seat1.currentRoleId;
     seat1.currentRoleId = seat2.currentRoleId;
     seat2.currentRoleId = tempRole;
@@ -547,7 +625,7 @@ export class NightPhaseEngine {
       descriptionZh: `「${myNick}」（捣蛋鬼）秘密互换了「${nick1}」与「${nick2}」的底牌`,
     });
 
-    const record: KnowledgeRecord = {
+    this.appendKnowledge(playerId, {
       id: crypto.randomUUID(),
       roundId: this.state.roundId,
       phaseId: entry.phaseId,
@@ -556,13 +634,118 @@ export class NightPhaseEngine {
       observedCards: [],
       swappedSeats: [targetSeatId1, targetSeatId2],
       timestamp: now,
-    };
-    this.appendKnowledge(playerId, record);
+    });
 
     return {
       ok: true,
       messageZh: `已秘密互换「${nick1}」与「${nick2}」的底牌`,
     };
+  }
+
+  private handleDrunkAction(
+    entry: NightPhaseRuntimeEntry,
+    playerId: string,
+    mySeatId: SeatId,
+    action: NightActionPayload,
+    now: number,
+  ): GameCommandOutcome {
+    if (action.actionType !== 'SWAP_WITH_CENTER_BLIND') {
+      return {
+        ok: false,
+        code: 'WRONG_ACTION_TYPE',
+        messageZh: ERROR_MESSAGES.WRONG_ACTION_TYPE,
+      };
+    }
+    if (!isCenterSeatId(action.targetSeatId)) {
+      return {
+        ok: false,
+        code: 'MUST_TARGET_CENTER',
+        messageZh: ERROR_MESSAGES.MUST_TARGET_CENTER,
+      };
+    }
+
+    const mySeat = this.state.seats.get(mySeatId);
+    const centerSeat = this.state.seats.get(action.targetSeatId);
+    if (!mySeat || !centerSeat) {
+      return {
+        ok: false,
+        code: 'INVALID_TARGET',
+        messageZh: ERROR_MESSAGES.INVALID_TARGET,
+      };
+    }
+
+    // 盲换自己与中央底牌，绝不向酒鬼展示新牌
+    const temp = mySeat.currentRoleId;
+    mySeat.currentRoleId = centerSeat.currentRoleId;
+    centerSeat.currentRoleId = temp;
+
+    const myNick = this.memberNickname(playerId);
+    const seatLabel = SEAT_LABELS_ZH[action.targetSeatId];
+
+    this.state.swapHistory.push({
+      order: this.state.swapHistory.length + 1,
+      actorPlayerId: playerId,
+      actorNickname: myNick,
+      actorInitialRole: 'DRUNK',
+      fromSeatId: mySeatId,
+      toSeatId: action.targetSeatId,
+      descriptionZh: `「${myNick}」（酒鬼）与${seatLabel}秘密盲换了底牌`,
+    });
+
+    this.appendKnowledge(playerId, {
+      id: crypto.randomUUID(),
+      roundId: this.state.roundId,
+      phaseId: entry.phaseId,
+      kind: 'DRUNK_SWAP',
+      summaryZh: `酒鬼盲换：你与${seatLabel}互换了底牌，但未查看换得的新身份。`,
+      observedCards: [],
+      swappedSeats: [mySeatId, action.targetSeatId],
+      timestamp: now,
+    });
+
+    return { ok: true, messageZh: `已与${seatLabel}盲换底牌` };
+  }
+
+  private handleInsomniacAction(
+    entry: NightPhaseRuntimeEntry,
+    playerId: string,
+    action: NightActionPayload,
+    now: number,
+  ): GameCommandOutcome {
+    if (action.actionType !== 'PEEK_OWN_CARD') {
+      return {
+        ok: false,
+        code: 'WRONG_ACTION_TYPE',
+        messageZh: ERROR_MESSAGES.WRONG_ACTION_TYPE,
+      };
+    }
+    const roleName = this.recordInsomniacPeek(entry, playerId, now);
+    return { ok: true, messageZh: `失眠者查验：你当前身份为「${roleName}」` };
+  }
+
+  private recordInsomniacPeek(
+    entry: NightPhaseRuntimeEntry,
+    playerId: string,
+    now: number,
+  ): string {
+    const mySeatId = this.state.playerSeatMap.get(playerId)!;
+    const mySeat = this.state.seats.get(mySeatId)!;
+    const currentRoleId = mySeat.currentRoleId;
+    const roleName = ROLE_DICTIONARY[currentRoleId].nameZh;
+
+    this.appendKnowledge(playerId, {
+      id: crypto.randomUUID(),
+      roundId: this.state.roundId,
+      phaseId: entry.phaseId,
+      kind: 'INSOMNIAC_PEEK',
+      summaryZh:
+        currentRoleId === 'INSOMNIAC'
+          ? '失眠者查验：你的身份未被调换，仍然是「失眠者」。'
+          : `失眠者查验：你的身份已被他人调换，目前变成了「${roleName}」！`,
+      observedCards: [{ seatId: mySeatId, roleId: currentRoleId }],
+      timestamp: now,
+    });
+    return roleName;
   }
 
   private appendKnowledge(playerId: string, record: KnowledgeRecord): void {

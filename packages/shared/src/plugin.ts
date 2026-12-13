@@ -34,6 +34,7 @@ export interface MediaCapabilities {
 export const MEDIA_POLICY_REASONS = [
   'OPEN_MIC',
   'NIGHT_MUTE',
+  'DEAD_SPECTATOR_MUTE',
   'STREAM_HOST_ONLY',
   'CUSTOM',
 ] as const;

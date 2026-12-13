@@ -48,6 +48,11 @@ export interface LiveKitVoiceConfig {
   readonly turnTtlSeconds?: number;
 }
 
+export interface ParticipantMediaPolicyEntry {
+  readonly participantId: string;
+  readonly policy: MediaPolicy;
+}
+
 export interface VoicePolicyParticipantResult {
   readonly participantId: string;
   readonly status: 'updated' | 'not_in_room' | 'error';
@@ -458,6 +463,115 @@ export class LiveKitVoiceService {
         roomName,
         canPublish,
         policy,
+        results,
+      };
+    });
+  }
+
+  /**
+   * 按成员粒度串行保序同步房间内每位参与者的实时音视频权限
+   * （支持同一房间内部分成员允许开麦、部分出局亡灵强制 DEAD_SPECTATOR_MUTE 禁言与静轨）。
+   */
+  async enforceRoomParticipantPolicies(
+    roomCode: string,
+    entries: readonly ParticipantMediaPolicyEntry[],
+  ): Promise<VoicePolicyEnforcementReport> {
+    const roomName = formatLiveKitRoomName(roomCode);
+    const firstPolicy =
+      entries[0]?.policy ??
+      createMediaPolicy({ canPublishAudio: true, reason: 'OPEN_MIC' });
+    const anyCanPublish = entries.some(
+      (e) => mediaPolicyToPublishSources(e.policy).length > 0,
+    );
+
+    if (!this.roomService || entries.length === 0) {
+      return {
+        applied: false,
+        roomName,
+        canPublish: anyCanPublish,
+        policy: firstPolicy,
+        results: [],
+      };
+    }
+
+    const batchUpdatedAt = entries.reduce(
+      (max, entry) => Math.max(max, entry.policy.updatedAt),
+      0,
+    );
+    const currentWatermark = this.roomPolicyWatermarks.get(roomName);
+    if (currentWatermark && batchUpdatedAt < currentWatermark.updatedAt) {
+      return {
+        applied: false,
+        stale: true,
+        roomName,
+        canPublish: anyCanPublish,
+        policy: firstPolicy,
+        results: [],
+      };
+    }
+
+    const mySeq = ++this.policySequence;
+    this.roomPolicyWatermarks.set(roomName, {
+      updatedAt: batchUpdatedAt,
+      seq: mySeq,
+    });
+
+    const entriesCopy = entries.map((e) => ({
+      participantId: e.participantId,
+      policy: { ...e.policy },
+    }));
+
+    return this.enqueueRoomTask(roomName, async () => {
+      const latest = this.roomPolicyWatermarks.get(roomName);
+      if (latest && latest.seq !== mySeq) {
+        return {
+          applied: false,
+          superseded: true,
+          roomName,
+          canPublish: anyCanPublish,
+          policy: firstPolicy,
+          results: [],
+        };
+      }
+
+      const results = await Promise.all(
+        entriesCopy.map((entry) => {
+          const sources = mediaPolicyToPublishSources(entry.policy);
+          return this.applyParticipantPermissionNow(
+            roomName,
+            entry.participantId,
+            entry.policy,
+            sources.length > 0,
+            sources,
+          );
+        }),
+      );
+
+      this.policyEnforcementCount += 1;
+      const normalizedRoomCode = roomCode.trim().toUpperCase();
+      const hasError = results.some((r) => r.status === 'error');
+      const allowedCount = entriesCopy.filter(
+        (e) => mediaPolicyToPublishSources(e.policy).length > 0,
+      ).length;
+      const mutedCount = entriesCopy.length - allowedCount;
+      this.recordDashboardEvent({
+        roomCode: normalizedRoomCode,
+        kind: hasError ? 'policy_error' : 'policy_enforced',
+        summaryZh:
+          mutedCount === 0
+            ? `已同步房间语音策略：全员允许发言（${allowedCount} 人）`
+            : allowedCount === 0
+              ? `已同步房间语音策略：服务端全员禁言（${mutedCount} 人）`
+              : `已按成员同步语音策略：存活开麦 ${allowedCount} 人，出局禁言 ${mutedCount} 人`,
+        canPublish: anyCanPublish,
+        affectedCount: results.length,
+      });
+
+      return {
+        applied: true,
+        roomName,
+        canPublish: anyCanPublish,
+        policy: firstPolicy,
         results,
       };
     });

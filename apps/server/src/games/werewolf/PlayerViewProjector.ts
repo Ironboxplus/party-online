@@ -1,18 +1,15 @@
 /**
- * 统一按玩家身份过滤的权威视图投影器。
- *
- * 首次进入、阶段推送、状态更新与断线重连 100% 共用本入口，
- * 从结构上杜绝“重连快照漏字段”或“公开广播泄密他人身份/当前底牌”。
+ * 一夜终极狼人杀（3–10 人）统一按玩家身份过滤的权威视图投影器。
  */
 
 import {
-  ALL_SEAT_IDS,
   CENTER_SEAT_IDS,
-  PLAYER_SEAT_IDS,
   derivePublicNightSchedule,
+  getActivePlayerSeatIds,
   type NightActionWindow,
   type PublicSeatView,
   type RoleId,
+  type SeatId,
   type WerewolfSnapshot,
 } from '@online/shared';
 import type {
@@ -58,6 +55,22 @@ function buildActionWindowForPlayer(
         promptZh: '已为你标出狼队友，可点击确认或静待本回合结束。',
       };
     }
+    case 'PHASE_MINION':
+      return {
+        roundId: state.roundId,
+        phaseId: entry.phaseId,
+        endsAt: state.phaseEndsAt,
+        allowedActionTypes: ['VIEW_WOLVES_AS_MINION', 'SKIP_ACTION'],
+        promptZh: '已为你标出本局所有在场狼人，请记住并掩护他们。',
+      };
+    case 'PHASE_MASON':
+      return {
+        roundId: state.roundId,
+        phaseId: entry.phaseId,
+        endsAt: state.phaseEndsAt,
+        allowedActionTypes: ['VIEW_FELLOW_MASONS', 'SKIP_ACTION'],
+        promptZh: '已为你标出另一名守夜人同伴（若在场）。',
+      };
     case 'PHASE_SEER':
       return {
         roundId: state.roundId,
@@ -86,6 +99,22 @@ function buildActionWindowForPlayer(
         allowedActionTypes: ['SWAP_TWO_OTHER_PLAYERS', 'SKIP_ACTION'],
         promptZh: '选择另外 2 名玩家秘密互换他们的底牌（不查看牌面）。',
       };
+    case 'PHASE_DRUNK':
+      return {
+        roundId: state.roundId,
+        phaseId: entry.phaseId,
+        endsAt: state.phaseEndsAt,
+        allowedActionTypes: ['SWAP_WITH_CENTER_BLIND', 'SKIP_ACTION'],
+        promptZh: '选择 1 张中央底牌与自己盲换（不查看换得的新身份）。',
+      };
+    case 'PHASE_INSOMNIAC':
+      return {
+        roundId: state.roundId,
+        phaseId: entry.phaseId,
+        endsAt: state.phaseEndsAt,
+        allowedActionTypes: ['PEEK_OWN_CARD', 'SKIP_ACTION'],
+        promptZh: '点击查看自己当前席位的最终身份，确认是否被他人调换。',
+      };
   }
 }
 
@@ -98,12 +127,14 @@ export function projectWerewolfSnapshot(params: {
   const { deck, roundState, members, forPlayerId } = params;
   const membersById = new Map(members.map((m) => [m.playerId, m]));
 
-  // 大厅态（尚未发牌）
+  // 大厅态（尚未发牌）：动态展示 max(3, members.length) 个玩家席位 + 3 个中央席位
   if (!roundState) {
+    const lobbySlotCount = Math.max(3, Math.min(10, members.length));
+    const activeLobbySeats = getActivePlayerSeatIds(lobbySlotCount);
     const lobbySeats: PublicSeatView[] = [];
-    let mySeatId: (typeof PLAYER_SEAT_IDS)[number] | null = null;
-    for (let i = 0; i < PLAYER_SEAT_IDS.length; i++) {
-      const seatId = PLAYER_SEAT_IDS[i]!;
+    let mySeatId: SeatId | null = null;
+    for (let i = 0; i < activeLobbySeats.length; i++) {
+      const seatId = activeLobbySeats[i]!;
       const member = members[i] ?? null;
       if (member?.playerId === forPlayerId) {
         mySeatId = seatId;
@@ -149,8 +180,11 @@ export function projectWerewolfSnapshot(params: {
   }
 
   // 对局中（NIGHT / DAY / VOTING / RESOLUTION）
-  // 公开座位列表绝对不含任何角色底牌字段
-  const seats: PublicSeatView[] = ALL_SEAT_IDS.map((seatId) => {
+  const orderedSeatIds: SeatId[] = [
+    ...roundState.activePlayerSeatIds,
+    ...CENTER_SEAT_IDS,
+  ];
+  const seats: PublicSeatView[] = orderedSeatIds.map((seatId) => {
     const seat = roundState.seats.get(seatId)!;
     const member = seat.occupantPlayerId
       ? membersById.get(seat.occupantPlayerId)
@@ -184,7 +218,7 @@ export function projectWerewolfSnapshot(params: {
   // 按固定座位顺序输出已就绪/已锁票玩家 ID，避免暴露提交先后时序
   const readyToVotePlayerIds: string[] = [];
   const votedPlayerIds: string[] = [];
-  for (const seatId of PLAYER_SEAT_IDS) {
+  for (const seatId of roundState.activePlayerSeatIds) {
     const pid = roundState.seats.get(seatId)?.occupantPlayerId;
     if (!pid) continue;
     if (roundState.readyToVotePlayerIds.has(pid)) {

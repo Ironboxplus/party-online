@@ -8,6 +8,8 @@ export * from './platform/GamePlugin.js';
 export * from './platform/GamePluginRegistry.js';
 export * from './platform/PlatformRoomManager.js';
 export * from './plugins/one-night-werewolf/OneNightWerewolfPlugin.js';
+export * from './plugins/classic-werewolf/ClassicWerewolfPlugin.js';
+export * from './plugins/classic-werewolf/ClassicWerewolfSession.js';
 export * from './plugins/spyfall/SpyfallPlugin.js';
 export * from './plugins/spyfall/SpyfallSession.js';
 export * from './plugins/draw-guess/DrawGuessPlugin.js';

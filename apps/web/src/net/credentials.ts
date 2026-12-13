@@ -58,10 +58,10 @@ export function saveNickname(storage: KeyValueStorage, nickname: string): void {
   storage.setItem(NICKNAME_KEY, nickname);
 }
 
-/** 浏览器 sessionStorage；隐私模式等不可用时退化为内存存储（仅失去刷新恢复能力）。 */
-export function browserSessionStorage(): KeyValueStorage {
+/** 探测浏览器存储是否可写；隐私模式等不可用时退化为内存存储。 */
+function probedStorage(pick: () => Storage): KeyValueStorage {
   try {
-    const s = window.sessionStorage;
+    const s = pick();
     const probe = '__tongyou_probe__';
     s.setItem(probe, '1');
     s.removeItem(probe);
@@ -74,4 +74,14 @@ export function browserSessionStorage(): KeyValueStorage {
       removeItem: (k) => void mem.delete(k),
     };
   }
+}
+
+/** 浏览器 sessionStorage；不可用时退化为内存存储（仅失去刷新恢复能力）。 */
+export function browserSessionStorage(): KeyValueStorage {
+  return probedStorage(() => window.sessionStorage);
+}
+
+/** 浏览器 localStorage（跨会话的界面偏好，例如新手速览是否看过）；不可用时退化为内存存储。 */
+export function browserLocalStorage(): KeyValueStorage {
+  return probedStorage(() => window.localStorage);
 }

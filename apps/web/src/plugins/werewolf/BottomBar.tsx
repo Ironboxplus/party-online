@@ -1,9 +1,8 @@
 // 移植自定稿原型 components/BottomBar.tsx：左侧本人私密记忆胶囊 + 中间「当前阶段唯一动作」。
 import * as Tooltip from '@radix-ui/react-tooltip';
-import { NIGHT_PHASE_TO_ROLE, type NightPhaseId, type PlayerSeatId, type RoleId, type SeatId } from '@online/shared';
-import { isCenterSeatId } from '@online/shared';
+import { isCenterSeatId, NIGHT_PHASE_TO_ROLE, type NightActionPayload, type NightPhaseId, type PlayerSeatId, type RoleId, type SeatId } from '@online/shared';
 import { AnimatePresence, motion } from 'motion/react';
-import { ArrowLeftRight, ArrowRight, Check, Eye, EyeOff, Lock, Play, SkipForward, TriangleAlert, Vote, X } from 'lucide-react';
+import { ArrowLeftRight, ArrowRight, Check, Eye, EyeOff, Lock, Play, SkipForward, SlidersHorizontal, TriangleAlert, Vote, X } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { cn } from '../../lib/utils';
 import { WaxSeal } from './Marks';
@@ -61,10 +60,19 @@ function Chip({ chip, seats }: { chip: MemoryChip; seats: readonly SeatInfo[] })
     case 'allies':
       return (
         <ChipShell tip={chip.tip}>
-          <RoleToken role="WEREWOLF" size={22} />
+          <RoleToken role={chip.role} size={22} />
           {chip.allies.map((pid) => (
             <Dot key={pid} seat={seats.find((s) => s.playerId === pid)} />
           ))}
+          {chip.allies.length === 0 && <span className="text-[11px] text-ivory-200/70">无同伴</span>}
+        </ChipShell>
+      );
+    case 'drunk':
+      return (
+        <ChipShell tip={chip.tip} warn>
+          <RoleToken role="DRUNK" size={22} />
+          <ArrowLeftRight className="size-3 shrink-0 text-ivory-200/50" />
+          <SlotTag s={chip.center} seats={seats} />
         </ChipShell>
       );
     case 'seen':
@@ -137,21 +145,23 @@ export function MemoryStrip({
 
 // ------------------------------------------------------------------ 当前阶段唯一动作
 
+/** 进度：5 人及以下逐人显示身份色圆点，更多人只显示计数，保证手机底栏不被撑宽。 */
 function Progress({ seats, flags }: { seats: readonly SeatInfo[]; flags: (s: SeatInfo) => boolean }) {
   const occupied = seats.filter((s) => s.playerId);
   const n = occupied.filter(flags).length;
   return (
-    <span className="flex items-center gap-1">
-      {seats.map((s) => {
-        const on = s.playerId !== null && flags(s);
-        return (
-          <span
-            key={s.seatId}
-            className={cn('size-2 rounded-full transition', !on && 'border border-current opacity-40')}
-            style={on ? { background: s.color } : undefined}
-          />
-        );
-      })}
+    <span className="flex shrink-0 items-center gap-1">
+      {seats.length <= 5 &&
+        seats.map((s) => {
+          const on = s.playerId !== null && flags(s);
+          return (
+            <span
+              key={s.seatId}
+              className={cn('size-2 rounded-full transition', !on && 'border border-current opacity-40')}
+              style={on ? { background: s.color } : undefined}
+            />
+          );
+        })}
       <span className="tabular ml-0.5 font-mono text-[12px]">
         {n}/{seats.length}
       </span>
@@ -166,7 +176,8 @@ export interface ActionCenterProps {
   isHost: boolean;
   myInitialRole: RoleId | null;
   hasWindow: boolean;
-  canConfirmAllies: boolean;
+  /** 身份池数量与当前人数匹配（人数 + 3），否则房主需先调整身份池。 */
+  deckReady: boolean;
   interaction: Interaction;
   draft: readonly SeatId[];
   aim: PlayerSeatId | null;
@@ -178,7 +189,8 @@ export interface ActionCenterProps {
   onReady: () => void;
   onStart: () => void;
   onSkip: () => void;
-  onConfirmAllies: () => void;
+  onConfirm: (action: NightActionPayload) => void;
+  onOpenRoleConfig: () => void;
   onDayReady: () => void;
   onLock: () => void;
   onClearAim: () => void;
@@ -193,18 +205,24 @@ export function ActionCenter(p: ActionCenterProps) {
   const key = `${p.stage}-${p.hasWindow}-${p.draft.length}-${p.aim}-${p.myVoted}-${meReady}-${meDayReady}`;
 
   if (p.stage === 'ready') {
-    // 服务端开局只校验人数（三席坐满），准备状态仅作提示
+    // 服务端开局校验人数（3–10 人）与身份池（人数 + 3），准备状态仅作提示
     const full = p.seats.every((s) => s.playerId !== null);
     content = p.isHost ? (
-      <PrimaryButton
-        testId="start-game-btn"
-        onClick={p.onStart}
-        disabled={!full || p.busy}
-        icon={<Play className="size-4 fill-current" />}
-      >
-        {full ? '开局' : '等待玩家'}
-        <Progress seats={p.seats} flags={(s) => Boolean(s.member?.isReady)} />
-      </PrimaryButton>
+      full && !p.deckReady ? (
+        <PrimaryButton testId="start-game-btn" onClick={p.onOpenRoleConfig} tone="quiet" icon={<SlidersHorizontal className="size-4" />}>
+          先调整身份池
+        </PrimaryButton>
+      ) : (
+        <PrimaryButton
+          testId="start-game-btn"
+          onClick={p.onStart}
+          disabled={!full || p.busy}
+          icon={<Play className="size-4 fill-current" />}
+        >
+          {full ? '开局' : '等待玩家'}
+          <Progress seats={p.seats} flags={(s) => Boolean(s.member?.isReady)} />
+        </PrimaryButton>
+      )
     ) : (
       <PrimaryButton
         testId="toggle-ready-btn"
@@ -229,14 +247,15 @@ export function ActionCenter(p: ActionCenterProps) {
             </span>
           )}
         </Pill>
-        {p.canConfirmAllies && (
+        {p.interaction.confirm && (
           <button
             type="button"
-            onClick={p.onConfirmAllies}
+            data-testid="confirm-night-action-btn"
+            onClick={() => p.interaction.confirm && p.onConfirm(p.interaction.confirm.action)}
             className="flex h-10 shrink-0 items-center gap-1 rounded-full bg-gold px-3 text-[13px] font-bold text-base-950"
           >
             <Check className="size-4" strokeWidth={3} />
-            确认
+            {p.interaction.confirm.label}
           </button>
         )}
         <button

@@ -34,7 +34,7 @@ export interface OneNightWerewolfPluginOptions {
 }
 
 const updateRoleConfigPayloadSchema = z.object({
-  roleIds: z.array(roleIdSchema).length(6),
+  roleIds: z.array(roleIdSchema).min(6).max(13),
 });
 
 const submitNightActionPayloadSchema = z.object({
@@ -249,6 +249,14 @@ class WerewolfPluginSessionAdapter implements GamePluginSession {
 
   projectSnapshot(forPlayerId: string) {
     return this.session.projectSnapshot(forPlayerId);
+  }
+
+  onMemberJoined(): void {
+    this.session.syncDefaultDeckForMemberCount();
+  }
+
+  onMemberLeft(): void {
+    this.session.syncDefaultDeckForMemberCount();
   }
 
   destroy(): void {

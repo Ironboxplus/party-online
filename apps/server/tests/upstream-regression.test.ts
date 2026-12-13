@@ -445,12 +445,12 @@ describe('全部 11 项上游根因缺陷回归测试', () => {
     expect(roomKeys).not.toContain('privateKnowledge');
     expect(roomKeys).not.toContain('dayPhaseVote');
 
-    // 拒绝混入扩展角色 MINION
+    // 拒绝混入未知非法角色
     const extRoleCmd = cmdId();
     client.send({
       event: 'update_role_config',
       commandId: extRoleCmd,
-      roleIds: ['WEREWOLF', 'MINION', 'SEER', 'ROBBER', 'TROUBLEMAKER', 'VILLAGER'],
+      roleIds: ['WEREWOLF', 'UNKNOWN_ROLE_XYZ', 'SEER', 'ROBBER', 'TROUBLEMAKER', 'VILLAGER'],
     });
     const extErr = await client.waitForEvent(
       (e): e is Extract<ServerEvent, { event: 'command_error' }> =>

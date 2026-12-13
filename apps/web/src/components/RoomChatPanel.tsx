@@ -1,0 +1,228 @@
+// 房间公屏聊天：语音胶囊左侧的气泡开关（未读红点）+ 向上弹出的聊天面板。
+// 消息来自 PlatformClient.chatMessages（快照历史 + 实时增量按 id 合并）；发送走 send_room_chat。
+// 服务端在本人有效发言权关闭（夜晚全员禁言 / 出局亡灵）时以 CHAT_MUTED 拒绝，界面同步禁用输入并说明原因。
+import * as Popover from '@radix-ui/react-popover';
+import type { RoomChatMessage } from '@online/shared';
+import { Ghost, MessageCircle, Moon, Send, VolumeX, X } from 'lucide-react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import type { ServerMuteCopy } from '../lib/media-policy-text';
+import { tintOf } from '../lib/player-colors';
+import { cn } from '../lib/utils';
+import { ROOM_CHAT_MAX_LENGTH } from '../net/platform-client';
+
+/**
+ * 未读计数：以「最后看过的消息发送时间」为界，只统计别人发的消息。
+ * 状态放在房间壳层（舞台切换 / 懒加载重挂载时不丢失）；面板打开期间持续标记已读。
+ */
+export function useRoomChatUnread(messages: readonly RoomChatMessage[], selfId: string | null, open: boolean): number {
+  const latest = messages.length > 0 ? (messages[messages.length - 1]?.sentAt ?? 0) : 0;
+  const [seenAt, setSeenAt] = useState(latest);
+  useEffect(() => {
+    if (open) setSeenAt((prev) => Math.max(prev, latest));
+  }, [open, latest]);
+  if (open) return 0;
+  let n = 0;
+  for (const m of messages) if (m.sentAt > seenAt && m.playerId !== selfId) n += 1;
+  return n;
+}
+
+const timeOf = (ms: number) => {
+  const d = new Date(ms);
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+};
+
+export interface RoomChatPanelProps {
+  readonly messages: readonly RoomChatMessage[];
+  readonly selfId: string | null;
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+  readonly unread: number;
+  /** 本人被服务端禁言时的原因文案；null 表示可以发送。 */
+  readonly muted: ServerMuteCopy | null;
+  /** 发送成功入队返回 commandId；连接未就绪或内容为空返回 null（保留输入）。 */
+  readonly onSend: (content: string) => string | null;
+}
+
+export function RoomChatPanel({ messages, selfId, open, onOpenChange, unread, muted, onSend }: RoomChatPanelProps) {
+  return (
+    <Popover.Root open={open} onOpenChange={onOpenChange}>
+      <Popover.Trigger asChild>
+        <button
+          type="button"
+          data-testid="room-chat-toggle"
+          data-unread={unread}
+          aria-label={unread > 0 ? `房间公屏，${unread} 条未读` : '房间公屏'}
+          title="房间公屏"
+          className={cn(
+            'glass relative grid size-[48px] shrink-0 place-items-center rounded-full text-ivory-100 shadow-[var(--shadow-float)] transition hover:text-ivory-50 active:scale-95',
+            open && 'ring-2 ring-gold/70',
+          )}
+        >
+          <MessageCircle className="size-[19px]" strokeWidth={2.2} />
+          {unread > 0 && (
+            <span
+              data-testid="room-chat-unread"
+              className="tabular absolute -right-0.5 -top-0.5 grid h-[18px] min-w-[18px] place-items-center rounded-full bg-bad px-1 font-mono text-[10px] font-bold text-ivory-50 ring-2 ring-base-950"
+            >
+              {unread > 9 ? '9+' : unread}
+            </span>
+          )}
+        </button>
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Content
+          data-testid="room-chat-panel"
+          side="top"
+          align="end"
+          sideOffset={10}
+          collisionPadding={8}
+          onOpenAutoFocus={(e) => e.preventDefault()}
+          className="glass z-50 flex max-h-[min(460px,calc(100dvh-140px))] w-[min(360px,calc(100vw-16px))] flex-col overflow-hidden rounded-2xl text-ivory-100 shadow-[var(--shadow-float)] outline-none"
+        >
+          <ChatBody messages={messages} selfId={selfId} muted={muted} onSend={onSend} onClose={() => onOpenChange(false)} />
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover.Root>
+  );
+}
+
+function ChatBody({
+  messages,
+  selfId,
+  muted,
+  onSend,
+  onClose,
+}: {
+  messages: readonly RoomChatMessage[];
+  selfId: string | null;
+  muted: ServerMuteCopy | null;
+  onSend: (content: string) => string | null;
+  onClose: () => void;
+}) {
+  const [draft, setDraft] = useState('');
+  const listRef = useRef<HTMLOListElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const lastId = messages[messages.length - 1]?.id;
+
+  // 新消息到达或首次打开时滚到底部
+  useLayoutEffect(() => {
+    const el = listRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [lastId]);
+
+  useEffect(() => {
+    if (!muted) inputRef.current?.focus({ preventScroll: true });
+  }, [muted]);
+
+  const canSend = !muted && draft.trim().length > 0;
+  const submit = () => {
+    if (!canSend) return;
+    if (onSend(draft) !== null) setDraft('');
+  };
+
+  return (
+    <>
+      <div className="flex shrink-0 items-center gap-2 border-b border-ivory-200/8 px-3 py-2">
+        <MessageCircle className="size-4 text-gold" />
+        <span className="text-[14px] font-bold">房间公屏</span>
+        <span className="tabular font-mono text-[11px] text-ivory-200/45">{messages.length}</span>
+        <div className="flex-1" />
+        <button
+          type="button"
+          aria-label="收起公屏"
+          onClick={onClose}
+          className="grid size-8 place-items-center rounded-lg text-ivory-200/65 transition hover:text-ivory-50"
+        >
+          <X className="size-4" />
+        </button>
+      </div>
+
+      {muted && (
+        <div
+          data-testid="room-chat-muted-banner"
+          data-mute-reason={muted.kind}
+          className={cn(
+            'mx-3 mt-2 flex shrink-0 items-start gap-2 rounded-xl px-2.5 py-2 text-[12px] leading-relaxed ring-1',
+            muted.kind === 'night' ? 'bg-nightlock/20 text-ivory-100 ring-nightlock/40' : 'bg-base-950/60 text-ivory-200/85 ring-ivory-200/15',
+          )}
+        >
+          {muted.kind === 'night' ? (
+            <Moon className="mt-0.5 size-3.5 shrink-0" />
+          ) : muted.kind === 'dead' ? (
+            <Ghost className="mt-0.5 size-3.5 shrink-0" />
+          ) : (
+            <VolumeX className="mt-0.5 size-3.5 shrink-0" />
+          )}
+          <span className="min-w-0">{muted.detail}</span>
+        </div>
+      )}
+
+      <ol ref={listRef} data-testid="room-chat-list" className="flex min-h-[120px] flex-1 flex-col gap-2 overflow-y-auto overflow-x-hidden px-3 py-2.5">
+        {messages.length === 0 ? (
+          <li className="m-auto text-[12px] text-ivory-200/45">还没有消息，打个招呼吧</li>
+        ) : (
+          messages.map((m) => <ChatLine key={m.id} message={m} mine={m.playerId === selfId} />)
+        )}
+      </ol>
+
+      <div className="flex shrink-0 items-center gap-2 border-t border-ivory-200/8 p-2">
+        <input
+          ref={inputRef}
+          data-testid="room-chat-input"
+          value={draft}
+          maxLength={ROOM_CHAT_MAX_LENGTH}
+          disabled={Boolean(muted)}
+          placeholder={muted ? muted.badge : '说点什么，回车发送'}
+          aria-label="公屏消息"
+          enterKeyHint="send"
+          autoComplete="off"
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              submit();
+            }
+          }}
+          className="h-10 min-w-0 flex-1 rounded-xl bg-base-950/80 px-3 text-[14px] text-ivory-50 outline-none ring-1 ring-ivory-200/15 transition placeholder:text-ivory-200/35 focus:ring-2 focus:ring-gold disabled:opacity-60"
+        />
+        {draft.length > ROOM_CHAT_MAX_LENGTH - 40 && (
+          <span className="tabular shrink-0 font-mono text-[11px] text-warn">{ROOM_CHAT_MAX_LENGTH - draft.length}</span>
+        )}
+        <button
+          type="button"
+          data-testid="room-chat-send"
+          aria-label="发送"
+          disabled={!canSend}
+          onClick={submit}
+          className="grid size-10 shrink-0 place-items-center rounded-xl bg-gold text-base-950 transition hover:brightness-110 active:scale-95 disabled:bg-ivory-200/10 disabled:text-ivory-200/40 disabled:active:scale-100"
+        >
+          <Send className="size-4" strokeWidth={2.4} />
+        </button>
+      </div>
+    </>
+  );
+}
+
+function ChatLine({ message: m, mine }: { message: RoomChatMessage; mine: boolean }) {
+  const tint = tintOf(m.colorIndex);
+  return (
+    <li className={cn('flex min-w-0 flex-col gap-0.5', mine && 'items-end')}>
+      <span className="flex min-w-0 max-w-full items-center gap-1.5 text-[11px] text-ivory-200/55">
+        <span className="size-1.5 shrink-0 rounded-full" style={{ background: tint.color }} />
+        <span className="min-w-0 truncate font-semibold" style={{ color: tint.color }}>
+          {m.nickname}
+        </span>
+        {mine && <span className="shrink-0">（你）</span>}
+        <span className="tabular shrink-0 font-mono">{timeOf(m.sentAt)}</span>
+      </span>
+      <span
+        className={cn(
+          'max-w-[85%] whitespace-pre-wrap rounded-2xl px-3 py-1.5 text-[13px] leading-relaxed [overflow-wrap:anywhere]',
+          mine ? 'rounded-tr-md bg-gold/15 text-ivory-50 ring-1 ring-gold/30' : 'rounded-tl-md bg-base-950/60 text-ivory-100 ring-1 ring-ivory-200/10',
+        )}
+      >
+        {m.content}
+      </span>
+    </li>
+  );
+}

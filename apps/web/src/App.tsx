@@ -1,20 +1,24 @@
 // 「同游」平台壳层：权威 WebSocket 连接 + 大厅 / 恢复中 / 房间三态；
-// 房间内由 room.gameId 选择游戏舞台，LiveKit 语音与语音胶囊在壳层统一挂载。
-// 三个游戏舞台按需懒加载：大厅首屏只含壳层、大厅与快照守卫（守卫在各自 view-model 中，不牵连舞台分包）。
+// 房间内由 room.gameId 选择游戏舞台；LiveKit 语音、语音胶囊、房间公屏与玩法教程在壳层统一挂载。
+// 四个游戏舞台按需懒加载：大厅首屏只含壳层、大厅与快照守卫（守卫在各自 view-model 中，不牵连舞台分包）。
 // /webrtc 全局实时监控页同样懒加载；在房内打开时房间壳层（含语音会话与游戏舞台）保持挂载，只是隐藏。
-import { findGameCatalogEntry, type PlayableGameId } from '@online/shared';
+import { findGameCatalogEntry, isPlayableGameId, type PlayableGameId } from '@online/shared';
 import * as Dialog from '@radix-ui/react-dialog';
 import * as Tooltip from '@radix-ui/react-tooltip';
 import { Loader2, MonitorSmartphone } from 'lucide-react';
 import { Suspense, lazy, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { GuideIntroStrip, GuideSheetHost } from './components/GameGuideEntry';
 import { LobbyView } from './components/LobbyView';
 import { PlatformHeader } from './components/PlatformHeader';
+import { RoomChatPanel, useRoomChatUnread } from './components/RoomChatPanel';
 import { ToastProvider, useToast } from './components/Toast';
 import { VoiceDock } from './components/VoiceDock';
 import { useAppRoute, type AppRoute } from './lib/app-route';
+import { serverMuteCopy } from './lib/media-policy-text';
 import { initialOf, tintOf } from './lib/player-colors';
 import { browserSessionStorage, loadNickname, saveNickname } from './net/credentials';
 import { usePlatformSocket, type PlatformSocket } from './net/usePlatformSocket';
+import { isClassicWerewolfSnapshot } from './plugins/classic-werewolf/view-model';
 import { isDrawGuessSnapshot } from './plugins/draw-guess/view-model';
 import { isSpyfallSnapshot } from './plugins/spyfall/view-model';
 import type { GameStageProps } from './plugins/types';
@@ -23,6 +27,9 @@ import type { DashboardMember } from './components/webrtc/types';
 import { useLiveKitVoice, type VoiceMemberInfo } from './voice/useLiveKitVoice';
 
 const WerewolfStage = lazy(() => import('./plugins/werewolf/WerewolfStage').then((m) => ({ default: m.WerewolfStage })));
+const ClassicWerewolfStage = lazy(() =>
+  import('./plugins/classic-werewolf/ClassicWerewolfStage').then((m) => ({ default: m.ClassicWerewolfStage })),
+);
 const SpyfallStage = lazy(() => import('./plugins/spyfall/SpyfallStage').then((m) => ({ default: m.SpyfallStage })));
 const DrawGuessStage = lazy(() => import('./plugins/draw-guess/DrawGuessStage').then((m) => ({ default: m.DrawGuessStage })));
 const GlobalWebrtcPage = lazy(() => import('./components/webrtc/GlobalWebrtcPage').then((m) => ({ default: m.GlobalWebrtcPage })));
@@ -105,7 +112,7 @@ function Restoring() {
 }
 
 function RoomShell({ socket, route, navigate }: { socket: PlatformSocket; route: AppRoute; navigate: (r: AppRoute) => void }) {
-  const { client, status, session, snapshot, voicePolicy, clockOffsetMs, inFlightCommandId } = socket;
+  const { client, status, session, snapshot, voicePolicy, clockOffsetMs, inFlightCommandId, chatMessages } = socket;
   const room = snapshot!.room;
   const game = snapshot!.game;
   const me = room.members.find((m) => m.playerId === session?.playerId);
@@ -131,14 +138,33 @@ function RoomShell({ socket, route, navigate }: { socket: PlatformSocket; route:
   });
 
   const meta = findGameCatalogEntry(room.gameId);
+  const guideGameId: PlayableGameId | null = isPlayableGameId(room.gameId) ? room.gameId : null;
+  const [guideOpen, setGuideOpen] = useState(false);
+  const [chatOpen, setChatOpen] = useState(false);
+  const chatUnread = useRoomChatUnread(chatMessages, selfId, chatOpen);
+  // 公屏与语音共用本人有效发言权：服务端关闭发言（夜晚 / 出局亡灵）时同时禁用聊天输入
+  const chatMuted = voicePolicy && !voicePolicy.canPublishAudio ? serverMuteCopy(voicePolicy.reason) : null;
+
   const footerDock = (
-    <VoiceDock
-      voice={voice}
-      meColor={tintOf(me?.colorIndex).color}
-      meInitial={initialOf(me?.nickname)}
-      members={dashboardMembers}
-      selfId={selfId}
-    />
+    <div className="flex shrink-0 items-center gap-2">
+      <RoomChatPanel
+        messages={chatMessages}
+        selfId={selfId}
+        open={chatOpen}
+        onOpenChange={setChatOpen}
+        unread={chatUnread}
+        muted={chatMuted}
+        onSend={socket.sendRoomChat}
+      />
+      <VoiceDock
+        voice={voice}
+        meColor={tintOf(me?.colorIndex).color}
+        meInitial={initialOf(me?.nickname)}
+        members={dashboardMembers}
+        selfId={selfId}
+        policyReason={voicePolicy?.reason ?? null}
+      />
+    </div>
   );
   const common: Omit<GameStageProps<never>, 'snapshot'> = {
     room,
@@ -150,7 +176,8 @@ function RoomShell({ socket, route, navigate }: { socket: PlatformSocket; route:
   };
 
   let stage: ReactNode;
-  if (isWerewolfSnapshot(game, room)) stage = <WerewolfStage snapshot={game} {...common} />;
+  if (isClassicWerewolfSnapshot(game, room)) stage = <ClassicWerewolfStage snapshot={game} {...common} />;
+  else if (isWerewolfSnapshot(game, room)) stage = <WerewolfStage snapshot={game} {...common} />;
   else if (isSpyfallSnapshot(game, room)) stage = <SpyfallStage snapshot={game} {...common} />;
   else if (isDrawGuessSnapshot(game, room)) stage = <DrawGuessStage snapshot={game} {...common} />;
   else stage = <UnsupportedGame />;
@@ -166,11 +193,14 @@ function RoomShell({ socket, route, navigate }: { socket: PlatformSocket; route:
           roundActive={game.phase !== 'LOBBY'}
           onLeave={() => client.leaveRoom()}
           onOpenWebrtc={() => navigate('webrtc')}
+          onOpenGuide={guideGameId ? () => setGuideOpen(true) : null}
         />
+        {guideGameId && <GuideIntroStrip gameId={guideGameId} onOpenGuide={() => setGuideOpen(true)} />}
         <div className="relative min-h-0 flex-1">
           <Suspense fallback={<PageLoading text="正在载入游戏…" />}>{stage}</Suspense>
         </div>
       </div>
+      <GuideSheetHost gameId={guideGameId} open={guideOpen} onOpenChange={setGuideOpen} />
       {onWebrtc && (
         <Suspense fallback={<PageLoading text="正在载入实时监控…" />}>
           <GlobalWebrtcPage

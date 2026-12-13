@@ -32,6 +32,8 @@ export function PhaseRail({ phase, nightPhaseId, stage, schedule, remainingMs, d
   const nightStart = 1;
   const nightCount = schedule.length;
   const low = remainingMs !== null && remainingMs < 5000;
+  /** 夜晚段较多（最多 8 段，共 12 个节点）时手机端缩小节点，保证 390px 宽不挤出屏幕。 */
+  const dense = phases.length > 8;
   return (
     <div
       className="flex w-full items-center gap-2 md:gap-3"
@@ -42,7 +44,10 @@ export function PhaseRail({ phase, nightPhaseId, stage, schedule, remainingMs, d
       <div className="relative flex min-w-0 flex-1 items-start" role="list" aria-label="阶段">
         {nightCount > 0 && (
           <div
-            className="pointer-events-none absolute top-[-3px] h-[34px] rounded-full bg-[#2b2f5c]/55 ring-1 ring-[#7d86d6]/20 md:h-[36px]"
+            className={cn(
+              'pointer-events-none absolute top-[-3px] rounded-full bg-[#2b2f5c]/55 ring-1 ring-[#7d86d6]/20 md:h-[36px]',
+              dense ? 'h-[28px]' : 'h-[34px]',
+            )}
             style={{
               left: `calc(${(nightStart / phases.length) * 100}% + 2px)`,
               width: `calc(${(nightCount / phases.length) * 100}% - 4px)`,
@@ -56,7 +61,12 @@ export function PhaseRail({ phase, nightPhaseId, stage, schedule, remainingMs, d
           return (
             <div key={p} role="listitem" aria-current={state === 'now' ? 'step' : undefined} className="relative flex min-w-0 flex-1 flex-col items-center">
               {i < phases.length - 1 && (
-                <div className="absolute left-1/2 top-[14px] h-[3px] w-full -translate-y-1/2 overflow-hidden rounded-full bg-ivory-200/12 md:top-[15px]">
+                <div
+                  className={cn(
+                    'absolute left-1/2 h-[3px] w-full -translate-y-1/2 overflow-hidden rounded-full bg-ivory-200/12 md:top-[15px]',
+                    dense ? 'top-[11px]' : 'top-[14px]',
+                  )}
+                >
                   {state === 'done' && <div className="h-full w-full bg-gold/55" />}
                   {state === 'now' && frac !== null && (
                     <motion.div
@@ -69,7 +79,8 @@ export function PhaseRail({ phase, nightPhaseId, stage, schedule, remainingMs, d
               )}
               <div
                 className={cn(
-                  'relative z-10 grid size-[28px] place-items-center rounded-full transition-colors md:size-[30px]',
+                  'relative z-10 grid place-items-center rounded-full transition-colors md:size-[30px]',
+                  dense ? 'size-[22px]' : 'size-[28px]',
                   state === 'done' && 'bg-gold/80 text-base-950',
                   state === 'now' && 'bg-ivory-50 text-base-950 shadow-[0_0_0_3px_rgba(201,165,92,0.55),0_0_16px_rgba(201,165,92,0.6)]',
                   state === 'todo' && 'border-[1.5px] border-ivory-200/30 bg-base-900 text-ivory-200/60',
@@ -85,7 +96,7 @@ export function PhaseRail({ phase, nightPhaseId, stage, schedule, remainingMs, d
                 {state === 'done' ? (
                   <Check className="size-3.5" strokeWidth={3} />
                 ) : isNightStage(p) ? (
-                  <RoleGlyph role={NIGHT_PHASE_TO_ROLE[p]} size={22} className={cn(state === 'todo' && 'opacity-60 grayscale')} />
+                  <RoleGlyph role={NIGHT_PHASE_TO_ROLE[p]} size={dense ? 17 : 22} className={cn(state === 'todo' && 'opacity-60 grayscale')} />
                 ) : (
                   ICON[p]
                 )}

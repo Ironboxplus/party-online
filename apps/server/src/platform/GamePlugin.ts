@@ -63,6 +63,8 @@ export interface GamePluginHost {
   getMembers(): readonly PlatformMemberSnapshot[];
   broadcastPublicPhaseChanged(info: PublicPhaseBroadcast): void;
   applyMediaPolicy(policy: MediaPolicy): void;
+  /** 按插件 getMemberMediaPolicy 重新向每位成员与 LiveKit SFU 同步差异化语音权限。 */
+  syncMemberMediaPolicies(): void;
   sendToPlayer(playerId: string, event: PlatformServerEvent): void;
   broadcastEvent(event: PlatformServerEvent): void;
   sendSnapshotToPlayer(playerId: string): void;
@@ -90,6 +92,8 @@ export interface GamePluginSession {
   projectSnapshot(forPlayerId: string): GenericPluginSnapshot;
   /** 返回该游戏当前房间级实时音视频策略（供建房初始化与语音令牌签发读取）。 */
   getMediaPolicy(): MediaPolicy;
+  /** 可选钩子：返回指定成员的独立实时音视频策略（如经典狼人杀死者 DEAD_SPECTATOR_MUTE）；缺省回退至房间策略。 */
+  getMemberMediaPolicy?(playerId: string): MediaPolicy;
   /** 可选钩子：新成员在大厅加入后通知插件。 */
   onMemberJoined?(playerId: string): void;
   /** 可选钩子：成员离开房间后通知插件。 */

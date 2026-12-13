@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  CLASSIC_WEREWOLF_PRESETS,
   DRAW_GUESS_CATEGORIES,
   DRAW_GUESS_WORDS,
   ERROR_CODES,
@@ -8,6 +9,7 @@ import {
   GAME_INTEGRATION_MODES,
   GAME_PHASE_LABELS,
   NIGHT_PHASE_LABELS,
+  ONE_NIGHT_PRESETS,
   PUBLIC_NIGHT_PHASE_ORDER,
   ROLE_DICTIONARY,
   SPYFALL_LOCATIONS,
@@ -25,6 +27,7 @@ import {
   normalizeUserText,
   platformServerEventSchema,
   serverEventSchema,
+  validateClassicDeckConfig,
   validateDeckConfig,
   voiceTokenRequestSchema,
   voiceTokenResponseSchema,
@@ -32,13 +35,16 @@ import {
 } from '../src/index.js';
 
 describe('GAME_CATALOG 多形态插件清单与 MediaPolicy', () => {
-  it('内置开放 3 款可玩插件（狼人杀、谁是间谍、你画我猜），且清单覆盖全部 3 种游戏接入形态', () => {
+  it('内置开放多款可玩插件（含一夜终极狼人杀、经典多夜狼人杀、谁是间谍、你画我猜），且清单覆盖全部 3 种游戏接入形态', () => {
     const playable = GAME_CATALOG.filter((item) => item.status === 'available');
-    expect(playable.map((item) => item.id)).toEqual([
-      'one-night-werewolf',
-      'spyfall',
-      'draw-guess',
-    ]);
+    expect(playable.map((item) => item.id)).toEqual(
+      expect.arrayContaining([
+        'one-night-werewolf',
+        'classic-werewolf',
+        'spyfall',
+        'draw-guess',
+      ]),
+    );
     const planned = GAME_CATALOG.filter((item) => item.status === 'planned');
     expect(planned.length).toBeGreaterThanOrEqual(2);
 
@@ -48,6 +54,7 @@ describe('GAME_CATALOG 多形态插件清单与 MediaPolicy', () => {
     }
 
     expect(isPlayableGameId('one-night-werewolf')).toBe(true);
+    expect(isPlayableGameId('classic-werewolf')).toBe(true);
     expect(isPlayableGameId('spyfall')).toBe(true);
     expect(isPlayableGameId('draw-guess')).toBe(true);
     expect(isPlayableGameId('noita-coop-mod')).toBe(false);
@@ -159,12 +166,18 @@ describe('GAME_CATALOG 多形态插件清单与 MediaPolicy', () => {
 });
 
 describe('中文角色词典、阶段名称与错误文案', () => {
-  it('覆盖全部 5 种首版基础角色且全为中文名称与说明', () => {
+  it('覆盖全部 11 种一夜终极狼人杀角色且全为中文名称与说明', () => {
     expect(V1_ROLE_IDS).toEqual([
       'WEREWOLF',
+      'MINION',
+      'MASON',
       'SEER',
       'ROBBER',
       'TROUBLEMAKER',
+      'DRUNK',
+      'INSOMNIAC',
+      'TANNER',
+      'HUNTER',
       'VILLAGER',
     ]);
     for (const roleId of V1_ROLE_IDS) {
@@ -175,6 +188,7 @@ describe('中文角色词典、阶段名称与错误文案', () => {
     }
     expect(GAME_PHASE_LABELS.LOBBY).toBe('准备大厅');
     expect(NIGHT_PHASE_LABELS.PHASE_WEREWOLVES).toBe('狼人回合');
+    expect(NIGHT_PHASE_LABELS.PHASE_INSOMNIAC).toBe('失眠者回合');
   });
 
   it('100% 错误码均映射为中文，无英文兜底漏出', () => {
@@ -189,8 +203,8 @@ describe('中文角色词典、阶段名称与错误文案', () => {
   });
 });
 
-describe('6 牌规则配置与固定公开夜晚日程', () => {
-  it('标准 6 牌通过校验并产出固定 4 阶段公开日程', () => {
+describe('一夜 3-10 人与经典 6-12 人规则配置与固定公开夜晚日程', () => {
+  it('标准 3 人 6 牌保持固定 4 阶段日程，3-10 人一夜预设与 6-12 人经典预设全部合法', () => {
     expect(STANDARD_THREE_PLAYER_DECK).toHaveLength(6);
     expect(validateDeckConfig(STANDARD_THREE_PLAYER_DECK, 3)).toEqual({
       valid: true,
@@ -198,8 +212,29 @@ describe('6 牌规则配置与固定公开夜晚日程', () => {
       errorMessage: null,
     });
     expect(derivePublicNightSchedule(STANDARD_THREE_PLAYER_DECK)).toEqual([
+      'PHASE_WEREWOLVES',
+      'PHASE_SEER',
+      'PHASE_ROBBER',
+      'PHASE_TROUBLEMAKER',
+    ]);
+
+    for (let n = 3; n <= 10; n++) {
+      const preset = ONE_NIGHT_PRESETS[n]!;
+      expect(preset).toHaveLength(n + 3);
+      expect(validateDeckConfig(preset, n).valid).toBe(true);
+    }
+    expect(derivePublicNightSchedule(ONE_NIGHT_PRESETS[10]!)).toEqual([
       ...PUBLIC_NIGHT_PHASE_ORDER,
     ]);
+
+    for (let n = 6; n <= 12; n++) {
+      const preset = CLASSIC_WEREWOLF_PRESETS[n]!;
+      expect(preset).toHaveLength(n);
+      expect(validateClassicDeckConfig(preset, n).valid).toBe(true);
+    }
+    expect(validateClassicDeckConfig(CLASSIC_WEREWOLF_PRESETS[6]!, 5).errorCode).toBe(
+      'INVALID_PLAYER_COUNT',
+    );
   });
 
   it('拒绝人数不符、牌数不对、无狼人或超过单角色上限的配置', () => {
@@ -311,14 +346,24 @@ describe('Zod v4 协议 Schema 边界校验', () => {
       }).success,
     ).toBe(false);
 
-    // 扩展角色 MINION 不允许进入首版协议
+    // 未知角色名不允许进入协议；合法的 11 种一夜角色与 send_room_chat 可正常通过
     expect(
       clientEventSchema.safeParse({
         event: 'update_role_config',
         commandId: 'cmd-3',
-        roleIds: ['WEREWOLF', 'MINION', 'SEER', 'ROBBER', 'TROUBLEMAKER', 'VILLAGER'],
+        roleIds: ['WEREWOLF', 'UNKNOWN_ROLE_XYZ', 'SEER', 'ROBBER', 'TROUBLEMAKER', 'VILLAGER'],
       }).success,
     ).toBe(false);
+
+    const chatParsed = clientEventSchema.safeParse({
+      event: 'send_room_chat',
+      commandId: 'cmd-chat-1',
+      content: '  大家\u200B好呀  ',
+    });
+    expect(chatParsed.success).toBe(true);
+    if (chatParsed.success && chatParsed.data.event === 'send_room_chat') {
+      expect(chatParsed.data.content).toBe('大家好呀');
+    }
   });
 
   it('校验语音令牌请求与响应 Schema 及公开阶段广播结构', () => {

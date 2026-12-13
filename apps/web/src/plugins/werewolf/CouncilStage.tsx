@@ -1,27 +1,43 @@
 // 移植自定稿原型 components/CouncilStage.tsx：月夜议事圆台。
-// 同心星盘环上的三个圆形席位 + 中央三枚封印；准备、夜晚查验 / 窃取 / 调换、白天说话环、投票光束、
-// 结算真相与因果弧都在同一坐标里，不切页。数据全部来自服务端快照推导出的视图模型。
+// 3–10 个圆形席位按座位顺序环绕圆台（本人恒在正下方），台心是三个中央席；准备、夜晚查验 / 窃取 / 调换、
+// 白天说话环、投票光束、结算真相与因果弧都在同一坐标里，不切页。数据全部来自服务端快照推导出的视图模型。
+// 席位坐标由 lib/geometry 的 fitRing 按实测舞台尺寸求得，圆盘直径按人数档位给出，390px 宽也不重叠、不溢出。
 import { CENTER_SEAT_IDS, type CenterSeatId, type KnowledgeRecord, type PlayerSeatId, type RoleId, type SeatId } from '@online/shared';
 import { AnimatePresence, motion } from 'motion/react';
-import { Hourglass, RotateCcw, Trophy, X } from 'lucide-react';
+import { Crosshair, Hourglass, RotateCcw, SlidersHorizontal, TriangleAlert, Trophy, X } from 'lucide-react';
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { arc, isFlat, pathOf, placeLabel, sample, type Box, type Curve, type Pt, type Rect } from '../../lib/geometry';
+import {
+  arc,
+  pathOf,
+  placeLabel,
+  placeRing,
+  sample,
+  type Box,
+  type Curve,
+  type Pt,
+  type Rect,
+  type RingFrame,
+  type RingPlace,
+} from '../../lib/geometry';
+import { useElementSize } from '../../lib/use-element-size';
 import { cn } from '../../lib/utils';
+import { AstrolabeBackdrop } from '../../components/AstrolabeBackdrop';
+import { RingSeatAnchor } from '../../components/MemberSeat';
 import type { SeatVoice } from '../../components/SeatMarks';
 import { NamePill, OutcomeMark, VoteChip, VotePips } from './Marks';
-import { RoleToken, WOLF } from './RoleToken';
+import { MOON, RoleToken, WOLF } from './RoleToken';
 import { SealNode } from './SealNode';
-import { SeatColumn, SeatNode, type NodeTarget, type SeatFace } from './SeatNode';
+import { SeatNode, type NodeTarget, type SeatFace } from './SeatNode';
 import {
   CENTER_LABEL,
   isNightStage,
   roleName,
+  type AllyKind,
   type Flash,
   type Flight,
   type Interaction,
   type RevealView,
   type SeatInfo,
-  type SeatPosition,
   type StagePhase,
   type Sticker,
 } from './view-model';
@@ -30,6 +46,8 @@ export interface CouncilStageProps {
   stage: StagePhase;
   seats: readonly SeatInfo[];
   deck: readonly RoleId[];
+  /** 大厅期身份池应有的数量（房间人数 + 3）。 */
+  deckTarget: number;
   myInitialRole: RoleId | null;
   knowledge: readonly KnowledgeRecord[];
   readyToVote: ReadonlySet<string>;
@@ -43,12 +61,13 @@ export interface CouncilStageProps {
   flash: Flash | null;
   flight: Flight | null;
   stickers: Partial<Record<SeatId, Sticker>>;
-  wolfAllySeats: readonly PlayerSeatId[];
+  allySeats: readonly { seat: PlayerSeatId; kind: AllyKind }[];
   reveal: RevealView | null;
   isHost: boolean;
   onSlot: (s: SeatId) => void;
   onToggleCover: () => void;
   onToggleReady: (() => void) | null;
+  onOpenRoleConfig: () => void;
   onFlightDone: () => void;
   onReturnLobby: () => void;
 }
@@ -67,6 +86,9 @@ interface ArcSpec {
   chip?: ReactNode;
   hoverable?: boolean;
 }
+
+/** 结算横幅（两行原因 + 上边距）占用的顶部高度。 */
+const BANNER_RESERVE = 84;
 
 // ------------------------------------------------------------------ 锚点测量
 
@@ -95,6 +117,33 @@ function useAnchors(ref: RefObject<HTMLDivElement | null>, signature: string) {
   return boxes;
 }
 
+// ------------------------------------------------------------------ 排布
+
+interface Layout {
+  readonly frame: RingFrame;
+  readonly places: readonly RingPlace[];
+  readonly sealPx: number;
+  readonly poolPx: number;
+}
+
+function layoutFor(w: number, h: number, seats: readonly SeatInfo[], result: boolean): Layout {
+  // 名字胶囊 24 + 间距 6；结算时下方再挂一条票数标尺，顶部让出结算横幅
+  const ring = placeRing(
+    w,
+    h,
+    seats.map((s) => s.slot),
+    seats.map((s) => s.isMe),
+    { label: result ? 56 : 30, topReserve: result ? BANNER_RESERVE : 0 },
+  );
+  const { frame, wide } = ring;
+  const n = seats.length;
+  const sealBase = n <= 3 ? (wide ? 80 : 62) : n <= 7 ? (wide ? 74 : 52) : wide ? 68 : 46;
+  const sealPx = result ? sealBase - (wide ? 8 : 4) : sealBase;
+  const inner = Math.min(frame.rx, frame.ry) - ring.size.seat / 2 - 16;
+  const poolPx = Math.max(150, Math.min(240, inner * 2));
+  return { frame, places: ring.places, sealPx, poolPx };
+}
+
 // ------------------------------------------------------------------ 主组件
 
 export function CouncilStage(props: CouncilStageProps) {
@@ -102,10 +151,15 @@ export function CouncilStage(props: CouncilStageProps) {
   const [hover, setHover] = useState<Hover>(null);
   const { reveal, stage, seats } = props;
   const night = isNightStage(stage);
-  const signature = `${stage}|${props.knowledge.length}|${reveal ? 1 : 0}|${props.myInitialRole}|${seats.map((s) => s.playerId ?? '-').join(',')}`;
+  const size = useElementSize(stageRef);
+  const layout = useMemo(() => layoutFor(size.w, size.h, seats, Boolean(reveal)), [size.w, size.h, seats, reveal]);
+  const signature = `${stage}|${props.knowledge.length}|${reveal ? 1 : 0}|${props.myInitialRole}|${size.w}x${size.h}|${seats
+    .map((s) => s.playerId ?? '-')
+    .join(',')}`;
   const boxes = useAnchors(stageRef, signature);
+  const ringCenter = useMemo<Pt>(() => ({ x: layout.frame.cx, y: layout.frame.cy }), [layout.frame.cx, layout.frame.cy]);
 
-  const arcs = useArcs(props, boxes);
+  const arcs = useArcs(props, boxes, ringCenter);
   const related = useMemo(() => {
     if (!hover) return null;
     if (hover.kind === 'slot') {
@@ -117,26 +171,25 @@ export function CouncilStage(props: CouncilStageProps) {
     return { ids: new Set([hover.id]), slots: new Set<SeatId>(a?.related ?? []) };
   }, [hover, arcs]);
 
-  /** 弧线小标避开席位、封印、名字胶囊、封印名和彼此。 */
+  /** 弧线小标避开席位、中央席、名字胶囊、中央席名和彼此。 */
   const chipSpots = useMemo(() => {
     const obstacles: Rect[] = Object.entries(boxes)
       .filter(([k]) => k.startsWith('node-') || k.startsWith('cap-') || k.startsWith('pill-'))
       .map(([k, b]) => {
-        const grow = k.startsWith('node-') ? 18 : 8;
+        const grow = k.startsWith('node-') ? 14 : 6;
         return { x: b.x, y: b.y, w: b.w + grow, h: b.h + grow };
       });
-    const size = { w: (boxes.stage?.w ?? 800) < 600 ? 92 : 104, h: 30 };
+    const chipSize = { w: (boxes.stage?.w ?? 800) < 600 ? 88 : 104, h: 28 };
     return arcs
       .filter((a) => a.chip)
       .map((a) => {
-        const m = placeLabel(a.curve, size, obstacles);
-        obstacles.push({ x: m.x, y: m.y, w: size.w + 6, h: size.h + 4 });
+        const m = placeLabel(a.curve, chipSize, obstacles);
+        obstacles.push({ x: m.x, y: m.y, w: chipSize.w + 6, h: chipSize.h + 4 });
         return { a, m };
       });
   }, [arcs, boxes]);
 
-  const votersOf = (target: SeatId) =>
-    reveal ? seats.filter((s) => reveal.votes[s.seatId] === target).map((s) => s.color) : [];
+  const votersOf = (target: SeatId) => (reveal ? seats.filter((s) => reveal.votes[s.seatId] === target).map((s) => s.color) : []);
   const legal = props.interaction.legal;
 
   const flashOf = (slot: SeatId) => {
@@ -175,17 +228,19 @@ export function CouncilStage(props: CouncilStageProps) {
         selectedIndex={selIndex(c)}
         sticker={f ? null : props.stickers[c]}
         initial={initialOf(c)}
-        compact={Boolean(reveal)}
+        diameter={layout.sealPx}
         dim={dimOf(c)}
         highlight={hiOf(c)}
-        ariaLabel={role ? `${CENTER_LABEL[c]}：${roleName(role)}` : `${CENTER_LABEL[c]}封印`}
+        ariaLabel={role ? `${CENTER_LABEL[c]}：${roleName(role)}` : `${CENTER_LABEL[c]}，未发身份`}
         onClick={legal.has(c) ? () => props.onSlot(c) : undefined}
         onHover={reveal ? (on) => setHover(on ? { kind: 'slot', slot: c } : null) : undefined}
       />
     );
   }
 
-  function seat(s: SeatInfo) {
+  function seat(s: SeatInfo, index: number) {
+    const place = layout.places[index];
+    if (!place) return null;
     const me = s.isMe;
     const f = flashOf(s.seatId);
     let face: SeatFace = s.playerId ? { kind: 'persona' } : { kind: 'empty' };
@@ -201,8 +256,9 @@ export function CouncilStage(props: CouncilStageProps) {
           : undefined;
     const shown = face.kind === 'role' ? face.role : null;
     const pid = s.playerId;
+    const diameter = place.diameter;
     return (
-      <SeatColumn key={s.seatId} anchorId={s.seatId} className={cn(seatPos(s.position, Boolean(reveal)), !me && 'flex-col-reverse')}>
+      <RingSeatAnchor key={s.seatId} anchorId={s.seatId} x={place.x} y={place.y} diameter={diameter} labelAbove={place.above}>
         <div
           onPointerEnter={reveal ? () => setHover({ kind: 'slot', slot: s.seatId }) : undefined}
           onPointerLeave={reveal ? () => setHover(null) : undefined}
@@ -220,22 +276,31 @@ export function CouncilStage(props: CouncilStageProps) {
             sticker={f ? null : props.stickers[s.seatId]}
             dim={dimOf(s.seatId)}
             highlight={hiOf(s.seatId)}
-            ariaLabel={`${me ? '我的席位' : `${s.name}的席位`}${shown ? `：${roleName(shown)}` : ''}`}
+            diameter={diameter}
+            ariaLabel={`${me ? '我的席位' : `${s.seatNo} 号${s.name}的席位`}${shown ? `：${roleName(shown)}` : ''}`}
             onClick={onClick}
           />
         </div>
-        <NamePill seat={s}>
+        <NamePill seat={s} maxWidth={place.labelWidth}>
           {stage === 'discuss' && pid && props.readyToVote.has(pid) && <VoteChip />}
           {reveal && pid && <OutcomeMark win={reveal.winnerPlayerIds.has(pid)} />}
         </NamePill>
         {reveal && <VotePips voters={votersOf(s.seatId)} />}
-      </SeatColumn>
+      </RingSeatAnchor>
     );
   }
 
+  const measured = size.w > 0 && size.h > 0;
   return (
     <div ref={stageRef} className={cn('relative h-full w-full overflow-hidden', night ? 'council-night' : 'council-day')}>
-      <Backdrop night={night} stage={boxes.stage} center={boxes.dais} />
+      <AstrolabeBackdrop
+        night={night}
+        w={size.w}
+        h={size.h}
+        cx={boxes.dais?.x ?? layout.frame.cx}
+        cy={boxes.dais?.y ?? layout.frame.cy}
+        frame={measured ? layout.frame : null}
+      />
 
       <svg className="pointer-events-none absolute inset-0 z-[5] h-full w-full overflow-visible">
         {arcs.map((a) => (
@@ -243,16 +308,22 @@ export function CouncilStage(props: CouncilStageProps) {
         ))}
       </svg>
 
-      {/* 中央：准备期是身份池星环，其余阶段是三枚封印 */}
-      <div data-anchor="dais" className={cn('absolute left-1/2 z-10 -translate-x-1/2 -translate-y-1/2', reveal ? 'top-[17%] md:top-[50%]' : 'top-[47%]')}>
-        {stage === 'ready' ? (
-          <IdentityPool deck={props.deck} />
-        ) : (
-          <div className={cn('flex', reveal ? 'gap-3.5 md:gap-8' : 'gap-4 md:gap-8')}>{CENTER_SEAT_IDS.map(seal)}</div>
-        )}
-      </div>
+      {measured && (
+        <>
+          {/* 台心：准备期是身份池星环，其余阶段是三个中央席 */}
+          <div data-anchor="dais" className="absolute z-10 -translate-x-1/2 -translate-y-1/2" style={{ left: layout.frame.cx, top: layout.frame.cy }}>
+            {stage === 'ready' ? (
+              <IdentityPool deck={props.deck} target={props.deckTarget} size={layout.poolPx} isHost={props.isHost} onOpen={props.onOpenRoleConfig} />
+            ) : (
+              <div className="flex" style={{ gap: Math.round(layout.sealPx * 0.24) }}>
+                {CENTER_SEAT_IDS.map(seal)}
+              </div>
+            )}
+          </div>
 
-      {seats.map(seat)}
+          {seats.map(seat)}
+        </>
+      )}
 
       {/* 弧线上的编号小标 */}
       <div className="pointer-events-none absolute inset-0 z-20">
@@ -277,107 +348,17 @@ export function CouncilStage(props: CouncilStageProps) {
           key={props.flight.key}
           a={boxes[`node-${props.flight.a}`]!}
           b={boxes[`node-${props.flight.b}`]!}
-          center={boxes.stage}
+          center={ringCenter}
           onDone={props.onFlightDone}
         />
       )}
 
       <AnimatePresence>
         {reveal && (
-          <ResultBanner
-            key="banner"
-            reveal={reveal}
-            me={seats.find((s) => s.isMe) ?? null}
-            isHost={props.isHost}
-            onReturnLobby={props.onReturnLobby}
-          />
+          <ResultBanner key="banner" reveal={reveal} me={seats.find((s) => s.isMe) ?? null} isHost={props.isHost} onReturnLobby={props.onReturnLobby} />
         )}
       </AnimatePresence>
     </div>
-  );
-}
-
-/**
- * 席位坐标。手机结算态：三枚封印缩小后上移到两上席之间的横排（封印在本规则里不参与调换，没有弧线），
- * 把中部整片空间让给调换弧、投票箭头和它们的编号标签。
- */
-function seatPos(p: SeatPosition, result: boolean) {
-  if (p === 'bottom') return result ? 'left-1/2 top-[84%] md:top-[81%]' : 'left-1/2 top-[81%] md:top-[80%]';
-  const x = result
-    ? p === 'left'
-      ? 'left-[18%] md:left-[22%]'
-      : 'left-[82%] md:left-[78%]'
-    : p === 'left'
-      ? 'left-[24%] md:left-[22%]'
-      : 'left-[76%] md:left-[78%]';
-  return `${x} ${result ? 'top-[39%] md:top-[28%]' : 'top-[22%] md:top-[25%]'}`;
-}
-
-// ------------------------------------------------------------------ 背景：同心星盘
-
-/** 固定的伪随机星点，避免每次渲染跳动。 */
-const STARS = Array.from({ length: 90 }, (_, i) => {
-  const r = (n: number) => {
-    const x = Math.sin(i * 12.9898 + n * 78.233) * 43758.5453;
-    return x - Math.floor(x);
-  };
-  return { x: r(1), y: r(2), s: 0.4 + r(3) * 1.1, o: 0.15 + r(4) * 0.5 };
-});
-
-function Backdrop({ night, stage, center }: { night: boolean; stage?: Box; center?: Box }) {
-  if (!stage) return null;
-  const cx = center?.x ?? stage.w / 2;
-  const cy = center?.y ?? stage.h / 2;
-  const base = Math.min(stage.w, stage.h);
-  const line = night ? '#9aa3dc' : '#e9cfb2';
-  const rings = [0.22, 0.36, 0.52, 0.7, 0.9, 1.15];
-  return (
-    <svg className="pointer-events-none absolute inset-0 h-full w-full" aria-hidden>
-      <motion.g initial={false} animate={{ opacity: night ? 1 : 0 }} transition={{ duration: 0.8 }}>
-        {STARS.map((s, i) => (
-          <circle key={i} cx={s.x * stage.w} cy={s.y * stage.h} r={s.s} fill="#dfe4ff" opacity={s.o} />
-        ))}
-      </motion.g>
-      <circle
-        cx={cx}
-        cy={cy}
-        r={base * 0.22}
-        fill={night ? 'rgba(120,132,210,0.06)' : 'rgba(240,220,200,0.05)'}
-        stroke={line}
-        strokeOpacity={0.22}
-        strokeWidth={1}
-      />
-      {rings.map((k, i) => (
-        <circle
-          key={k}
-          cx={cx}
-          cy={cy}
-          r={base * k}
-          fill="none"
-          stroke={line}
-          strokeOpacity={0.13 - i * 0.015}
-          strokeWidth={i === 2 ? 1.2 : 0.8}
-          strokeDasharray={i === 1 ? '1 7' : i === 3 ? '60 14 4 14' : undefined}
-        />
-      ))}
-      {Array.from({ length: 72 }, (_, i) => {
-        const a = (i * 5 * Math.PI) / 180;
-        const r0 = base * 0.52;
-        const r1 = r0 + (i % 6 === 0 ? 9 : 4);
-        return (
-          <line
-            key={i}
-            x1={cx + r0 * Math.cos(a)}
-            y1={cy + r0 * Math.sin(a)}
-            x2={cx + r1 * Math.cos(a)}
-            y2={cy + r1 * Math.sin(a)}
-            stroke={line}
-            strokeOpacity={i % 6 === 0 ? 0.24 : 0.12}
-            strokeWidth={0.8}
-          />
-        );
-      })}
-    </svg>
   );
 }
 
@@ -393,7 +374,7 @@ export interface LaneDraft {
 
 /**
  * 席位间连线（调换弧、投票箭头、瞄准光束）的车道分配：同一对席位之间每条线取第一条「未被占用、
- * 且不穿过其他席位 / 封印」的车道；都穿过时取穿过最少的。curveFor(lane) 生成候选曲线，hits 统计穿过数。
+ * 且不穿过其他席位 / 中央席」的车道；都穿过时取穿过最少的。curveFor(lane) 生成候选曲线，hits 统计穿过数。
  */
 export function assignLanes<D extends LaneDraft>(
   drafts: readonly D[],
@@ -422,29 +403,30 @@ export function assignLanes<D extends LaneDraft>(
   return out;
 }
 
-function useArcs(props: CouncilStageProps, boxes: Record<string, Box>): ArcSpec[] {
-  const { seats, reveal, knowledge, aim, myVote, stage, wolfAllySeats } = props;
+/** 守夜人互认连线的颜色（村民阵营月蓝）。 */
+const MASON_LINK = MOON;
+/** 猎人连带出局的弧线颜色。 */
+const HUNTER_SHOT = '#e0703f';
+
+function useArcs(props: CouncilStageProps, boxes: Record<string, Box>, center: Pt): ArcSpec[] {
+  const { seats, reveal, knowledge, aim, myVote, stage, allySeats } = props;
   return useMemo(() => {
     const stageBox = boxes.stage;
     if (!stageBox || !boxes.dais) return [];
-    const center: Pt = { x: stageBox.x, y: stageBox.y };
     const node = (s: SeatId) => boxes[`node-${s}`];
-    const out: ArcSpec[] = [];
     const meSeat = seats.find((s) => s.isMe);
     const meColor = meSeat?.color ?? '#e2a73e';
     const colorOf = (pid: string) => seats.find((s) => s.playerId === pid)?.color ?? '#e6c27a';
     const nameOf = (pid: string) => seats.find((s) => s.playerId === pid)?.name ?? '';
 
     const bounds = { w: stageBox.w, h: stageBox.h, margin: 10 };
-    /** 同一排的两个席位弯向台心（中间是空地），其余弯离台心（绕开中央封印）。 */
-    const sideFor = (A: Pt, B: Pt) => (isFlat(A, B) ? 'in' : 'out') as 'in' | 'out';
-    /** 弯曲量按舞台宽度定：窄屏上弧线不会全挤到边缘。 */
-    const unitOffset = Math.max(30, Math.min(100, stageBox.w * 0.085));
+    /** 弯曲量按舞台宽度与弦长定：窄屏、相邻席位的弧线不会甩到屏幕边缘。 */
+    const unitOffset = Math.max(26, Math.min(90, stageBox.w * 0.075));
     const round = (b: Box) => ({ w: b.w, h: b.h, round: true });
 
     const blockers = Object.entries(boxes)
       .filter(([k]) => k.startsWith('node-') || k.startsWith('cap-'))
-      .map(([k, b]) => ({ slot: k.slice(k.indexOf('-') + 1), x: b.x, y: b.y, r: Math.max(b.w, b.h) / 2 + 8 }));
+      .map(([k, b]) => ({ slot: k.slice(k.indexOf('-') + 1), x: b.x, y: b.y, r: Math.max(b.w, b.h) / 2 + 6 }));
 
     type Draft = Omit<ArcSpec, 'curve'> & { a: SeatId; b: SeatId };
     const drafts: Draft[] = [];
@@ -466,7 +448,21 @@ function useArcs(props: CouncilStageProps, boxes: Record<string, Box>): ArcSpec[
       });
       for (const v of seats) {
         const t = reveal.votes[v.seatId];
-        if (t) drafts.push({ id: `vote-${v.seatId}`, a: v.seatId, b: t, color: v.color, dashed: false, width: 2.6, arrows: 'end', related: [v.seatId, t], hoverable: true });
+        if (t) drafts.push({ id: `vote-${v.seatId}`, a: v.seatId, b: t, color: v.color, dashed: false, width: 2.4, arrows: 'end', related: [v.seatId, t], hoverable: true });
+      }
+      for (const h of reveal.hunterShots) {
+        drafts.push({
+          id: `hunter-${h.order}`,
+          a: h.hunter,
+          b: h.target,
+          color: HUNTER_SHOT,
+          dashed: true,
+          width: 2.8,
+          arrows: 'end',
+          related: [h.hunter, h.target],
+          hoverable: true,
+          chip: <HunterChip order={h.order} />,
+        });
       }
     } else if (meSeat) {
       for (const k of knowledge) {
@@ -498,20 +494,32 @@ function useArcs(props: CouncilStageProps, boxes: Record<string, Box>): ArcSpec[
             chip: <SwapChip role="TROUBLEMAKER" byName={meSeat.name} byColor={meColor} />,
           });
         }
-      }
-      for (const ally of wolfAllySeats) {
-        const A = node(meSeat.seatId);
-        const B = node(ally);
-        if (A && B)
-          out.push({
-            id: `ally-${ally}`,
-            curve: arc(A, B, { offset: unitOffset * 1.5, side: sideFor(A, B), center, shapeA: round(A), shapeB: round(B), pad: 10, bounds }),
-            color: WOLF,
+        if (k.kind === 'DRUNK_SWAP' && k.swappedSeats) {
+          const [a, b] = k.swappedSeats;
+          drafts.push({
+            id: 'my-drunk',
+            a,
+            b,
+            color: meColor,
             dashed: true,
-            width: 2,
-            arrows: 'none',
-            related: [meSeat.seatId, ally],
+            width: 2.2,
+            arrows: 'both',
+            related: [a, b],
+            chip: <SwapChip role="DRUNK" byName={meSeat.name} byColor={meColor} />,
           });
+        }
+      }
+      for (const ally of allySeats) {
+        drafts.push({
+          id: `ally-${ally.seat}`,
+          a: meSeat.seatId,
+          b: ally.seat,
+          color: ally.kind === 'wolf' ? WOLF : MASON_LINK,
+          dashed: true,
+          width: 2,
+          arrows: 'none',
+          related: [meSeat.seatId, ally.seat],
+        });
       }
       const target = myVote ?? aim;
       if (stage === 'vote' && target)
@@ -534,27 +542,27 @@ function useArcs(props: CouncilStageProps, boxes: Record<string, Box>): ArcSpec[
         const A = node(d.a);
         const B = node(d.b);
         if (!A || !B) return null;
-        // 同一排两席之间只有封印那么宽的空地，弯得浅一些
-        const flatScale = isFlat(A, B) ? 0.55 : 1;
+        // 环上的弧一律弯向台内；相邻席位弦短，弯得浅一些
+        const chord = Math.hypot(B.x - A.x, B.y - A.y);
+        const unitBend = Math.max(18, Math.min(unitOffset, chord * 0.32));
         return arc(A, B, {
-          offset: unitOffset * flatScale * (LANES[lane] ?? 1),
-          side: sideFor(A, B),
+          offset: unitBend * (LANES[lane] ?? 1),
+          side: 'in',
           center,
           shapeA: round(A),
           shapeB: round(B),
-          pad: 10,
+          pad: 8,
           bounds,
         });
       },
       (curve, d) =>
         sample(curve, 32).filter((pt) => blockers.some((o) => o.slot !== d.a && o.slot !== d.b && Math.hypot(pt.x - o.x, pt.y - o.y) < o.r)).length,
     );
-    for (const { draft, curve } of placed) {
+    return placed.map(({ draft, curve }) => {
       const { a: _a, b: _b, ...spec } = draft;
-      out.push({ ...spec, curve });
-    }
-    return out;
-  }, [boxes, seats, reveal, knowledge, aim, myVote, stage, wolfAllySeats]);
+      return { ...spec, curve };
+    });
+  }, [boxes, seats, reveal, knowledge, aim, myVote, stage, allySeats, center]);
 }
 
 function arrowHead(tip: Pt, from: Pt, size: number) {
@@ -631,9 +639,23 @@ function SwapChip({ role, order, byName, byColor }: { role: RoleId; order?: numb
   );
 }
 
+function HunterChip({ order }: { order: number }) {
+  return (
+    <span
+      title="猎人出局时，他投票的对象随之出局"
+      className="relative flex items-center gap-1 rounded-full bg-base-950/90 py-0.5 pl-0.5 pr-2 text-[11px] font-medium text-ivory-100 shadow-lg ring-1 ring-[#e0703f]"
+    >
+      <RoleToken role="HUNTER" size={22} />
+      <Crosshair className="size-3 text-[#e0703f]" strokeWidth={2.6} />
+      带走
+      {order > 1 && <span className="tabular font-mono text-gold">{order}</span>}
+    </span>
+  );
+}
+
 /** 两枚身份光球沿星盘弧线对飞交换。 */
-function SwapFlight({ a, b, center, onDone }: { a: Box; b: Box; center?: Box; onDone: () => void }) {
-  const curve = arc(a, b, { offset: Math.hypot(b.x - a.x, b.y - a.y) * 0.3, side: 'out', center });
+function SwapFlight({ a, b, center, onDone }: { a: Box; b: Box; center: Pt; onDone: () => void }) {
+  const curve = arc(a, b, { offset: Math.hypot(b.x - a.x, b.y - a.y) * 0.3, side: 'in', center });
   const there = sample(curve, 16);
   const back = [...there].reverse();
   const d = Math.min(a.w, b.w) * 0.5;
@@ -677,29 +699,75 @@ function SwapFlight({ a, b, center, onDone }: { a: Box; b: Box; center?: Box; on
 
 // ------------------------------------------------------------------ 准备期：身份池星环
 
-function IdentityPool({ deck }: { deck: readonly RoleId[] }) {
+/** 身份池按角色合并计数（同一角色只占一个位置，右上角标数量），13 个身份也排得下。 */
+function IdentityPool({
+  deck,
+  target,
+  size,
+  isHost,
+  onOpen,
+}: {
+  deck: readonly RoleId[];
+  target: number;
+  size: number;
+  isHost: boolean;
+  onOpen: () => void;
+}) {
+  const groups = useMemo(() => {
+    const out: { role: RoleId; count: number }[] = [];
+    for (const r of deck) {
+      const g = out.find((x) => x.role === r);
+      if (g) g.count += 1;
+      else out.push({ role: r, count: 1 });
+    }
+    return out;
+  }, [deck]);
+  const k = groups.length;
+  const token = Math.round(size * (k <= 6 ? 0.2 : k <= 8 ? 0.17 : 0.15));
+  const mismatch = deck.length !== target;
   return (
-    <div className="relative size-[200px] md:size-[240px]">
-      <div className="absolute inset-[22%] rounded-full border border-dashed border-ivory-200/20" />
+    <div className="relative" style={{ width: size, height: size }}>
+      <div className="absolute inset-[24%] rounded-full border border-dashed border-ivory-200/20" />
       <div className="absolute inset-0 grid place-items-center">
-        <div className="flex flex-col items-center leading-none">
-          <span className="text-[11px] tracking-[0.2em] text-ivory-200/55">身份池</span>
-          <span className="tabular mt-1 font-mono text-[20px] font-semibold text-ivory-50 md:text-[24px]">{deck.length}</span>
+        <div className="flex flex-col items-center gap-1 leading-none">
+          <span className="text-[10px] tracking-[0.2em] text-ivory-200/55">身份池</span>
+          <span className={cn('tabular font-mono text-[18px] font-semibold', mismatch ? 'text-warn' : 'text-ivory-50')}>{deck.length}</span>
+          {mismatch && (
+            <span className="flex items-center gap-0.5 text-[10px] text-warn">
+              <TriangleAlert className="size-3" />需 {target}
+            </span>
+          )}
+          <button
+            type="button"
+            data-testid="role-config-open"
+            onClick={onOpen}
+            className="mt-0.5 flex h-6 items-center gap-1 rounded-full bg-base-950/80 px-2 text-[11px] font-semibold text-gold ring-1 ring-gold/45 transition hover:bg-base-800 active:scale-95"
+          >
+            <SlidersHorizontal className="size-3" />
+            {isHost ? '调整' : '查看'}
+          </button>
         </div>
       </div>
-      {deck.map((r, i) => {
-        const a = ((i * (360 / Math.max(1, deck.length)) - 90) * Math.PI) / 180;
+      {groups.map((g, i) => {
+        const a = ((i * (360 / Math.max(1, k)) - 90) * Math.PI) / 180;
         return (
           <motion.div
-            key={`${r}-${i}`}
-            className="absolute flex -translate-x-1/2 -translate-y-1/2 flex-col items-center gap-1"
-            style={{ left: `${50 + 37 * Math.cos(a)}%`, top: `${50 + 37 * Math.sin(a)}%` }}
+            key={g.role}
+            className="absolute flex -translate-x-1/2 -translate-y-1/2 flex-col items-center gap-0.5"
+            style={{ left: `${50 + 38 * Math.cos(a)}%`, top: `${50 + 38 * Math.sin(a)}%` }}
             initial={{ scale: 0, opacity: 0 }}
             animate={{ scale: 1, opacity: 1 }}
-            transition={{ type: 'spring', stiffness: 220, damping: 16, delay: 0.1 + i * 0.06 }}
+            transition={{ type: 'spring', stiffness: 220, damping: 16, delay: 0.1 + i * 0.05 }}
           >
-            <RoleToken role={r} size={40} className="md:size-[50px]" />
-            <span className="whitespace-nowrap text-[10px] font-medium leading-none text-ivory-200/75 md:text-[11px]">{roleName(r)}</span>
+            <span className="relative">
+              <RoleToken role={g.role} size={token} />
+              {g.count > 1 && (
+                <span className="tabular absolute -right-1.5 -top-1 grid h-[15px] min-w-[15px] place-items-center rounded-full bg-gold px-0.5 font-mono text-[10px] font-bold text-base-950">
+                  {g.count}
+                </span>
+              )}
+            </span>
+            <span className="whitespace-nowrap text-[10px] font-medium leading-none text-ivory-200/75">{roleName(g.role)}</span>
           </motion.div>
         );
       })}
@@ -728,7 +796,7 @@ function ResultBanner({
       animate={{ y: 0, opacity: 1 }}
       exit={{ y: -40, opacity: 0 }}
       transition={{ type: 'spring', stiffness: 220, damping: 22, delay: 0.5 }}
-      className="glass absolute left-1/2 top-2 z-40 flex w-[calc(100%-16px)] max-w-[480px] -translate-x-1/2 items-center gap-2.5 rounded-2xl py-2 pl-2 pr-2 shadow-[var(--shadow-float)] md:top-3 md:w-auto md:gap-3"
+      className="glass absolute left-1/2 top-2 z-40 flex w-[calc(100%-16px)] max-w-[520px] -translate-x-1/2 items-center gap-2.5 rounded-2xl py-2 pl-2 pr-2 shadow-[var(--shadow-float)] md:top-3 md:gap-3"
     >
       <span className="grid size-11 shrink-0 place-items-center">
         {reveal.emblem ? <RoleToken role={reveal.emblem} size={42} /> : <X className="size-6 text-ivory-200/60" strokeWidth={3} />}
@@ -748,7 +816,9 @@ function ResultBanner({
             </span>
           )}
         </div>
-        <div className="truncate text-[12px] text-ivory-200/75 md:text-[13px]">{reveal.reasonZh}</div>
+        <div className="line-clamp-2 text-[12px] leading-snug text-ivory-200/75 md:text-[13px]" title={reveal.reasonZh}>
+          {reveal.reasonZh}
+        </div>
       </div>
       {isHost ? (
         <button
@@ -769,4 +839,3 @@ function ResultBanner({
     </motion.div>
   );
 }
-

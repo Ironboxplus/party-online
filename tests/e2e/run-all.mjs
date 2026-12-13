@@ -6,6 +6,7 @@
 import { runWerewolfLiveKitE2e } from './specs/01-werewolf-livekit.mjs';
 import { runSpyfallAndDrawGuessE2e } from './specs/02-spyfall-and-draw-guess.mjs';
 import { runWebrtcDashboardE2e } from './specs/04-webrtc-dashboard.mjs';
+import { runWerewolfSuiteAndGuidesE2e } from './specs/05-werewolf-suite-and-guides.mjs';
 
 const suites = [
   {
@@ -19,6 +20,10 @@ const suites = [
   {
     name: '04-webrtc-dashboard (双视角实时 WebRTC 房内监控台 + /webrtc SFU SSE 大盘)',
     fn: runWebrtcDashboardE2e,
+  },
+  {
+    name: '05-werewolf-suite-and-guides (玩法教程 + 公屏禁言 + 5人一夜新角色 + 6人经典狼人杀亡灵禁言)',
+    fn: runWerewolfSuiteAndGuidesE2e,
   },
 ];
 

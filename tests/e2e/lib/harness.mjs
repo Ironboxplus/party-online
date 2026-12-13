@@ -120,6 +120,7 @@ export async function startE2eServer(options = {}) {
     },
     voiceConfig,
     fixedDealProvider: options.fixedDealProvider,
+    classicWerewolfOptions: options.classicWerewolfOptions,
     spyfallOptions: options.spyfallOptions,
     drawGuessOptions: options.drawGuessOptions,
     dashboardToken: options.dashboardToken,

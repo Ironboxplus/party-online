@@ -3,12 +3,14 @@
 // 1Hz 统计只由打开的诊断弹出层经 useVoiceStats 订阅，胶囊本身与游戏舞台不随统计刷新重渲染。
 // 诊断弹出层可一键展开房内实时监控台（懒加载分包，打开后才下载图表代码）。
 import * as Popover from '@radix-ui/react-popover';
+import type { MediaPolicyReason } from '@online/shared';
 import { CONNECTION_ROUTE_LABELS_ZH, CONNECTION_ROUTES, type ConnectionRoute } from '@online/webrtc';
 import { motion } from 'motion/react';
 import {
   Activity,
   ArrowLeftRight,
   CheckCircle2,
+  Ghost,
   Loader2,
   Lock,
   Mic,
@@ -23,6 +25,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { lazy, Suspense, useState, type ReactNode } from 'react';
+import { serverMuteCopy, type ServerMuteCopy } from '../lib/media-policy-text';
 import { cn } from '../lib/utils';
 import { meterLevel, METERS, type MeterSpec } from '../voice/metric-specs';
 import type { LiveKitVoice } from '../voice/useLiveKitVoice';
@@ -59,9 +62,11 @@ export interface VoiceDockProps {
   /** 本房成员（拓扑图节点与按流明细关联用）。 */
   readonly members: readonly DashboardMember[];
   readonly selfId: string | null;
+  /** 平台下发的本人媒体策略原因：区分夜晚全员禁言与出局亡灵观战静音。 */
+  readonly policyReason: MediaPolicyReason | null;
 }
 
-export function VoiceDock({ voice, meColor, meInitial, members, selfId }: VoiceDockProps) {
+export function VoiceDock({ voice, meColor, meInitial, members, selfId, policyReason }: VoiceDockProps) {
   const [open, setOpen] = useState(false);
   const [dashboardOpen, setDashboardOpen] = useState(false);
   const [dashboardMounted, setDashboardMounted] = useState(false);
@@ -73,35 +78,46 @@ export function VoiceDock({ voice, meColor, meInitial, members, selfId }: VoiceD
   const link = linkOf(voice);
   const ls = LINK_STYLE[link.state];
   const muteStatus = voice.summary.muteStatus;
-  const nightLock = muteStatus === 'server_night_muted';
+  // 观测层只知道「服务端禁止发布」；具体是夜晚禁言还是亡灵观战静音以平台策略原因为准
+  const serverMute = muteStatus === 'server_night_muted' ? serverMuteCopy(policyReason) : null;
+  const ghostLock = serverMute?.kind === 'dead';
   const selfMuted = !voice.observer.userDesiredMicEnabled;
 
   const changeRoute = useRouteSwitch(voice);
 
-  const micLabel = nightLock
-    ? selfMuted
-      ? '夜晚服务端全员禁言（你也已闭麦）'
-      : '夜晚服务端全员禁言'
-    : selfMuted
-      ? '开麦'
-      : '闭麦';
+  const micLabel = serverMute ? (selfMuted ? `${serverMute.micLabel}（你也已闭麦）` : serverMute.micLabel) : selfMuted ? '开麦' : '闭麦';
 
   return (
-    <div className="glass flex h-[48px] shrink-0 items-center gap-1 rounded-full p-1 shadow-[var(--shadow-float)]">
+    <div className="glass relative flex h-[48px] shrink-0 items-center gap-1 rounded-full p-1 shadow-[var(--shadow-float)]">
+      {ghostLock && (
+        <span
+          data-testid="voice-dead-spectator-badge"
+          className="pointer-events-none absolute bottom-full right-1 mb-1.5 flex h-6 items-center gap-1 whitespace-nowrap rounded-full bg-base-900/95 px-2 text-[11px] font-semibold text-ivory-200/85 ring-1 ring-ivory-200/20"
+        >
+          <Ghost className="size-3" />
+          {serverMute.badge}
+        </span>
+      )}
       <button
         type="button"
         data-testid="voice-mic-toggle"
         data-mute-status={muteStatus}
+        data-mute-reason={serverMute?.kind}
         onClick={voice.toggleMic}
         aria-label={micLabel}
         title={micLabel}
         aria-pressed={!selfMuted}
         className={cn(
           'relative grid size-[40px] place-items-center rounded-full transition active:scale-95',
-          nightLock ? 'bg-nightlock/80 text-ivory-50' : selfMuted ? 'bg-[#59616a] text-ivory-50' : 'bg-ivory-50 text-base-950',
+          ghostLock ? 'bg-[#4a505b] text-ivory-100' : serverMute ? 'bg-nightlock/80 text-ivory-50' : selfMuted ? 'bg-[#59616a] text-ivory-50' : 'bg-ivory-50 text-base-950',
         )}
       >
-        {nightLock ? (
+        {ghostLock ? (
+          <span className="relative">
+            <Ghost className="size-[17px]" />
+            <Lock className="absolute -bottom-1 -right-1.5 size-[10px]" strokeWidth={3} />
+          </span>
+        ) : serverMute ? (
           <span className="relative">
             <Moon className="size-[17px] fill-ivory-50" />
             <Lock className="absolute -bottom-1 -right-1.5 size-[10px]" strokeWidth={3} />
@@ -111,7 +127,7 @@ export function VoiceDock({ voice, meColor, meInitial, members, selfId }: VoiceD
         ) : (
           <Mic className="size-[18px]" strokeWidth={2.4} />
         )}
-        {nightLock && selfMuted && (
+        {serverMute && selfMuted && (
           <span className="absolute -right-0.5 -top-0.5 grid size-[16px] place-items-center rounded-full bg-[#59616a] ring-2 ring-base-900">
             <MicOff className="size-[9px] text-ivory-50" strokeWidth={3} />
           </span>
@@ -145,11 +161,15 @@ export function VoiceDock({ voice, meColor, meInitial, members, selfId }: VoiceD
           <button
             type="button"
             data-testid="voice-diag-trigger"
-            aria-label="音频诊断"
-            className={cn('flex h-[40px] items-center gap-1.5 whitespace-nowrap rounded-full px-3 text-[13px] font-bold ring-1 transition hover:brightness-125', ls.cls)}
+            aria-label={`音频诊断：${link.label}`}
+            className={cn(
+              'flex h-[40px] min-w-[40px] items-center justify-center gap-1.5 whitespace-nowrap rounded-full px-2.5 text-[13px] font-bold ring-1 transition hover:brightness-125 min-[420px]:px-3',
+              ls.cls,
+            )}
           >
             {ls.icon}
-            {link.label}
+            {/* 窄屏只留链路图标，给左侧公屏开关与动作区让出宽度 */}
+            <span className="hidden min-[420px]:inline">{link.label}</span>
           </button>
         </Popover.Trigger>
         <Popover.Portal>
@@ -161,7 +181,7 @@ export function VoiceDock({ voice, meColor, meInitial, members, selfId }: VoiceD
             collisionPadding={8}
             className="glass z-50 w-[min(340px,calc(100vw-16px))] rounded-2xl p-3 text-ivory-100 shadow-[var(--shadow-float)] outline-none"
           >
-            <AudioDiagnosticsPopover voice={voice} link={link} meColor={meColor} meInitial={meInitial} onRoute={changeRoute} />
+            <AudioDiagnosticsPopover voice={voice} link={link} meColor={meColor} meInitial={meInitial} serverMute={serverMute} onRoute={changeRoute} />
             <button
               type="button"
               data-testid="voice-open-dashboard-btn"
@@ -281,17 +301,19 @@ export function AudioDiagnosticsPopover({
   link,
   meColor,
   meInitial,
+  serverMute,
   onRoute,
 }: {
   voice: LiveKitVoice;
   link: { state: LinkState; label: string };
   meColor: string;
   meInitial: string;
+  serverMute: ServerMuteCopy | null;
   onRoute: (r: ConnectionRoute) => void;
 }) {
   const statusLine =
     voice.availability === 'active' || voice.availability === 'checking'
-      ? `${voice.summary.statusLabelZh} · ${voice.summary.muteLabelZh}`
+      ? `${voice.summary.statusLabelZh} · ${serverMute?.micLabel ?? voice.summary.muteLabelZh}`
       : (voice.availabilityZh ?? '语音未加入');
   const stats = useVoiceStats(voice.statsStore);
   return (

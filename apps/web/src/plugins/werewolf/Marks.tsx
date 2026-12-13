@@ -61,15 +61,23 @@ export function InitialBadge({ role, changed, size = 28, className }: { role: Ro
   );
 }
 
-export function NamePill({ seat, children }: { seat: SeatInfo; children?: ReactNode }) {
+/** 名字胶囊：带座位号；maxWidth 由圆台排布给出，长昵称截断，不越出舞台。 */
+export function NamePill({ seat, maxWidth, children }: { seat: SeatInfo; maxWidth?: number; children?: ReactNode }) {
   const m = seat;
   const me = seat.isMe;
   return (
-    <span data-anchor={`pill-${seat.seatId}`} className="flex h-[24px] items-center gap-1 whitespace-nowrap rounded-full bg-base-950/75 pl-2 pr-1.5 text-[12px] font-medium text-ivory-100 ring-1 ring-ivory-200/10 md:text-[13px]">
-      <span className="size-1.5 rounded-full" style={{ background: m.color }} />
-      {m.name}
+    <span
+      data-anchor={`pill-${seat.seatId}`}
+      title={m.name}
+      className="flex h-[24px] min-w-0 items-center gap-1 whitespace-nowrap rounded-full bg-base-950/75 pl-1 pr-1.5 text-[12px] font-medium text-ivory-100 ring-1 ring-ivory-200/10 md:text-[13px]"
+      style={maxWidth ? { maxWidth } : undefined}
+    >
+      <span className="tabular grid size-4 shrink-0 place-items-center rounded-full font-mono text-[10px] font-bold text-base-950" style={{ background: m.color }}>
+        {m.seatNo}
+      </span>
+      <span className="min-w-0 truncate">{m.name}</span>
       {me && (
-        <span className="rounded-full px-1 text-[10px] font-bold text-base-950" style={{ background: m.color }}>
+        <span className="shrink-0 rounded-full px-1 text-[10px] font-bold text-base-950" style={{ background: m.color }}>
           你
         </span>
       )}
@@ -113,14 +121,18 @@ export function WaxSeal({ className }: { className?: string }) {
   );
 }
 
-/** 结算票数标尺：voters 为投票人的身份色；每个点是一位投票人的身份色，第 2 格前的红线是出局阈值。 */
+/**
+ * 结算票数标尺：每个实心点是一位投票人的身份色；至少显示 2 格，第 2 格前的红线表示出局门槛
+ * （得票最高且至少 2 票者出局，并列最高同时出局）。
+ */
 export function VotePips({ voters }: { voters: string[] }) {
+  const slots = Math.max(2, voters.length);
   return (
-    <Tip text={`得票 ${voters.length}，2 票出局`}>
+    <Tip text={`得票 ${voters.length}，得票最高且至少 2 票者出局`}>
       <span className="flex items-center gap-[3px] rounded-full bg-base-950/75 px-1.5 py-1 ring-1 ring-ivory-200/10">
-        {[0, 1, 2].map((i) => (
+        {Array.from({ length: slots }, (_, i) => (
           <span key={i} className="flex items-center gap-[3px]">
-            {i === 2 && <span className="h-3 w-[2px] rounded bg-bad" />}
+            {i === 1 && <span className="h-3 w-[2px] rounded bg-bad" />}
             <span
               className={cn("size-[9px] rounded-full", !voters[i] && "border border-ivory-200/25")}
               style={voters[i] ? { background: voters[i] } : undefined}

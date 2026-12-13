@@ -25,7 +25,7 @@ import {
   type MediaPolicy,
   type PlatformServerEvent,
   type PublicMemberView,
-  type PublicRoomMeta,
+  type RoomChatMessage,
   type WebrtcDashboardMember,
 } from '@online/shared';
 import { resolveTimingConfig, type ServerTimingConfig } from '../config.js';
@@ -46,6 +46,7 @@ import type { GamePluginRegistry } from './GamePluginRegistry.js';
 const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const DEFAULT_MAX_ROOMS = 500;
 const MAX_COMMAND_CACHE_PER_PLAYER = 128;
+const MAX_ROOM_CHAT_MESSAGES = 80;
 
 interface PublicMember {
   readonly playerId: string;
@@ -75,6 +76,8 @@ interface PublicRoom {
   readonly createdAt: number;
   lastActivityAt: number;
   mediaPolicy: MediaPolicy;
+  /** 房间公共文字聊天环形缓冲（最近 80 条），断线重连自动恢复。 */
+  readonly chatMessages: RoomChatMessage[];
   /** 按成员 playerId 分桶的命令幂等缓存，避免高频画手把其他玩家的 commandId 挤出缓存。 */
   readonly commandAcksByPlayer: Map<string, Map<string, CachedCommandResult>>;
   hostDisconnectTimer: ReturnType<typeof setTimeout> | null;
@@ -147,7 +150,8 @@ function toPluginCommand(
         | 'reconnect_room'
         | 'leave_room'
         | 'toggle_ready'
-        | 'set_voice_mute_preference';
+        | 'set_voice_mute_preference'
+        | 'send_room_chat';
     }
   >,
   isHost: boolean,
@@ -320,19 +324,20 @@ export class PlatformRoomManager {
       };
     }
 
+    const effectivePolicy = this.resolveMemberMediaPolicy(room, member.playerId);
     return {
       ok: true,
       roomCode: room.roomCode,
       playerId: member.playerId,
       nickname: member.nickname,
-      canPublish: room.mediaPolicy.canPublish,
-      mediaPolicy: { ...room.mediaPolicy },
+      canPublish: effectivePolicy.canPublish,
+      mediaPolicy: { ...effectivePolicy },
     };
   }
 
   /**
    * 供 LiveKit Webhook (`participant_joined`) 反查房间与最新权威媒体策略，
-   * 确保携带旧白天令牌在夜晚入房的参与者立刻被服务端强制补齐禁言。
+   * 确保携带旧白天令牌在夜晚或出局后入房的参与者立刻被服务端强制补齐禁言。
    */
   getRoomMediaPolicyForParticipant(
     rawRoomCode: string,
@@ -345,7 +350,7 @@ export class PlatformRoomManager {
     }
     return {
       roomCode: room.roomCode,
-      mediaPolicy: { ...room.mediaPolicy },
+      mediaPolicy: { ...this.resolveMemberMediaPolicy(room, playerId) },
     };
   }
 
@@ -580,6 +585,12 @@ export class PlatformRoomManager {
       applyMediaPolicy: (policy) => {
         this.applyMediaPolicy(roomRef, policy);
       },
+      syncMemberMediaPolicies: () => {
+        this.applyMediaPolicy(roomRef, {
+          ...roomRef.session.getMediaPolicy(),
+          updatedAt: Date.now(),
+        });
+      },
       sendToPlayer: (targetPlayerId, event) => {
         this.sendToPlayer(targetPlayerId, event);
       },
@@ -606,6 +617,7 @@ export class PlatformRoomManager {
       createdAt: now,
       lastActivityAt: now,
       mediaPolicy: { ...session.getMediaPolicy() },
+      chatMessages: [],
       commandAcksByPlayer: new Map<string, Map<string, CachedCommandResult>>(),
       hostDisconnectTimer: null,
       session,
@@ -974,6 +986,38 @@ export class PlatformRoomManager {
         ok: true,
         messageZh: msg.muted ? '已设为闭麦' : '已设为开麦',
       };
+    } else if (msg.event === 'send_room_chat') {
+      // 强安全联动：夜晚禁言或已出局亡灵（canPublishAudio === false）禁止公屏发消息，防场外报点
+      const effectivePolicy = this.resolveMemberMediaPolicy(
+        room,
+        member.playerId,
+      );
+      if (!effectivePolicy.canPublishAudio) {
+        outcome = {
+          ok: false,
+          code: 'CHAT_MUTED',
+          messageZh: ERROR_MESSAGES.CHAT_MUTED,
+        };
+      } else {
+        const chatMsg: RoomChatMessage = {
+          id: crypto.randomUUID(),
+          playerId: member.playerId,
+          nickname: member.nickname,
+          colorIndex: member.colorIndex,
+          content: msg.content,
+          sentAt: Date.now(),
+        };
+        room.chatMessages.push(chatMsg);
+        if (room.chatMessages.length > MAX_ROOM_CHAT_MESSAGES) {
+          room.chatMessages.shift();
+        }
+        this.broadcastToRoom(room, {
+          event: 'room_chat_message',
+          roomCode: room.roomCode,
+          message: chatMsg,
+        });
+        outcome = { ok: true };
+      }
     } else {
       // 所有具体游戏命令统一通过插件 SPI 路由，异常由外层 try/catch 隔离为中文 INTERNAL_ERROR
       const pluginCmd = toPluginCommand(msg, member.isHost);
@@ -1006,6 +1050,20 @@ export class PlatformRoomManager {
     }
   }
 
+  private resolveMemberMediaPolicy(
+    room: PublicRoom,
+    playerId: string,
+  ): MediaPolicy {
+    const perMember = room.session.getMemberMediaPolicy?.(playerId);
+    if (!perMember) {
+      return room.mediaPolicy;
+    }
+    return {
+      ...perMember,
+      updatedAt: Math.max(perMember.updatedAt, room.mediaPolicy.updatedAt),
+    };
+  }
+
   private applyMediaPolicy(room: PublicRoom, policy: MediaPolicy): void {
     const normalizedPolicy: MediaPolicy = {
       ...policy,
@@ -1016,23 +1074,39 @@ export class PlatformRoomManager {
     };
     room.mediaPolicy = normalizedPolicy;
 
-    this.broadcastToRoom(room, {
-      event: 'voice_policy_updated',
-      roomCode: room.roomCode,
-      canPublish: normalizedPolicy.canPublish,
-      canPublishAudio: normalizedPolicy.canPublishAudio,
-      canPublishVideo: normalizedPolicy.canPublishVideo,
-      canPublishScreen: normalizedPolicy.canPublishScreen,
-      canSubscribe: normalizedPolicy.canSubscribe,
-      reason: normalizedPolicy.reason,
-      updatedAt: normalizedPolicy.updatedAt,
-    });
+    const participantPolicies: Array<{
+      readonly participantId: string;
+      readonly policy: MediaPolicy;
+    }> = [];
 
-    // 异步通知 LiveKit 服务端按房间串行保序同步音视频权限，异常绝不阻断游戏控制面
+    for (const member of room.members.values()) {
+      const effectivePolicy = this.resolveMemberMediaPolicy(
+        room,
+        member.playerId,
+      );
+      participantPolicies.push({
+        participantId: member.playerId,
+        policy: effectivePolicy,
+      });
+      if (member.isConnected) {
+        this.sendToPlayer(member.playerId, {
+          event: 'voice_policy_updated',
+          roomCode: room.roomCode,
+          canPublish: effectivePolicy.canPublish,
+          canPublishAudio: effectivePolicy.canPublishAudio,
+          canPublishVideo: effectivePolicy.canPublishVideo,
+          canPublishScreen: effectivePolicy.canPublishScreen,
+          canSubscribe: effectivePolicy.canSubscribe,
+          reason: effectivePolicy.reason,
+          updatedAt: effectivePolicy.updatedAt,
+        });
+      }
+    }
+
+    // 异步通知 LiveKit 服务端按房间串行保序 + 按成员粒度同步音视频权限，异常绝不阻断游戏控制面
     if (this.voiceService?.isEnabled()) {
-      const memberIds = [...room.members.keys()];
       void this.voiceService
-        .enforceRoomMediaPolicy(room.roomCode, memberIds, normalizedPolicy)
+        .enforceRoomParticipantPolicies(room.roomCode, participantPolicies)
         .catch(() => {
           // 媒体面异常与游戏控制面完全隔离
         });
@@ -1099,12 +1173,18 @@ export class PlatformRoomManager {
         colorIndex: m.colorIndex,
       }));
 
-    const roomMeta: PublicRoomMeta = {
+    const effectiveVoicePolicy = this.resolveMemberMediaPolicy(
+      room,
+      forPlayerId,
+    );
+
+    const roomMeta = {
       roomCode: room.roomCode,
       gameId: room.gameId,
       hostPlayerId: room.hostPlayerId,
       members,
-      voicePolicy: { ...room.mediaPolicy },
+      voicePolicy: { ...effectiveVoicePolicy },
+      chatMessages: [...room.chatMessages],
     };
 
     return {

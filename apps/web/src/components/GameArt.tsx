@@ -1,5 +1,6 @@
 // 复制自定稿原型 components/GameArt.tsx。大厅游戏入口的主视觉：每款游戏一枚圆形纹章 + 各自的环形底纹，全部矢量绘制。
 import { useId, type ReactNode } from "react";
+import { ClassicRoleToken } from "../plugins/classic-werewolf/ClassicRoleToken";
 import { RoleToken } from "../plugins/werewolf/RoleToken";
 
 const ringPath = (cx: number, cy: number, r: number) => `M ${cx - r} ${cy} a ${r} ${r} 0 1 0 ${2 * r} 0 a ${r} ${r} 0 1 0 ${-2 * r} 0`;
@@ -44,6 +45,55 @@ export function WerewolfArt() {
       </div>
       <div className="absolute left-[calc(50%+74px)] top-[64%] -translate-x-1/2 -translate-y-1/2 md:left-[calc(50%+92px)]">
         <RoleToken role="ROBBER" size={40} className="md:size-[46px]" />
+      </div>
+    </div>
+  );
+}
+
+/** 经典多夜狼人杀：血月古堡星盘（十二刻度对应最多十二席）+ 女巫 / 守卫 / 猎人三枚圆形纹章。 */
+export function ClassicWerewolfArt() {
+  const id = useId().replace(/:/g, "");
+  return (
+    <div className="relative size-full overflow-hidden" style={{ background: "radial-gradient(circle at 50% 45%, #4a1a22 0%, #26101a 48%, #0e070c 100%)" }}>
+      <svg viewBox="0 0 320 200" preserveAspectRatio="xMidYMid slice" className="absolute inset-0 size-full" aria-hidden>
+        <defs>
+          <radialGradient id={`b${id}`} cx="0.38" cy="0.36" r="0.75">
+            <stop offset="0" stopColor="#ffb08f" />
+            <stop offset="0.55" stopColor="#d2482f" />
+            <stop offset="1" stopColor="#7d1a17" />
+          </radialGradient>
+        </defs>
+        {Array.from({ length: 38 }, (_, i) => (
+          <circle key={i} cx={rand(i, 5) * 320} cy={rand(i, 6) * 130} r={0.4 + rand(i, 7) * 0.9} fill="#ffe3dc" opacity={0.15 + rand(i, 8) * 0.45} />
+        ))}
+        <circle cx={250} cy={42} r={30} fill="#c4553a" opacity={0.14} />
+        <circle cx={250} cy={42} r={17} fill={`url(#b${id})`} />
+        {[36, 60, 84, 110].map((r, i) => (
+          <path key={r} d={ringPath(160, 104, r)} fill="none" stroke="#e8a596" strokeOpacity={0.3 - i * 0.05} strokeWidth={i === 2 ? 1.2 : 0.8} strokeDasharray={i === 1 ? "1 5" : undefined} />
+        ))}
+        {Array.from({ length: 12 }, (_, i) => {
+          const a = ((i * 30 - 90) * Math.PI) / 180;
+          const r1 = i % 3 === 0 ? 93 : 89;
+          return <line key={i} x1={160 + 84 * Math.cos(a)} y1={104 + 84 * Math.sin(a)} x2={160 + r1 * Math.cos(a)} y2={104 + r1 * Math.sin(a)} stroke="#e8a596" strokeOpacity={0.55} strokeWidth={1.1} />;
+        })}
+        <path d={`M ${160 + 84 * Math.cos(-0.5)} ${104 + 84 * Math.sin(-0.5)} A 84 84 0 0 1 ${160 + 84 * Math.cos(0.15)} ${104 + 84 * Math.sin(0.15)}`} fill="none" stroke="#d0ad66" strokeWidth={2} strokeLinecap="round" opacity={0.8} />
+        <path
+          d="M0 200 V168 H30 V140 H34 V136 H38 V140 H42 V136 H46 V140 H52 V165 H100 V130 L109 112 L118 130 V174 H202 V126 L212 106 L222 126 V162 H262 V142 H266 V138 H270 V142 H274 V138 H278 V142 H284 V168 H320 V200 Z"
+          fill="#0b0508"
+          opacity={0.94}
+        />
+        <rect x={107} y={140} width={4} height={7} rx={1} fill="#e0703f" opacity={0.85} />
+        <rect x={210} y={136} width={4} height={7} rx={1} fill="#e0703f" opacity={0.85} />
+        <rect x={38} y={150} width={3} height={5} rx={1} fill="#e0703f" opacity={0.6} />
+      </svg>
+      <div className="absolute left-1/2 top-[50%] -translate-x-1/2 -translate-y-1/2 drop-shadow-[0_10px_18px_rgba(0,0,0,0.6)]">
+        <ClassicRoleToken role="WITCH" size={74} className="md:size-[86px]" />
+      </div>
+      <div className="absolute left-[calc(50%-74px)] top-[62%] -translate-x-1/2 -translate-y-1/2 md:left-[calc(50%-92px)]">
+        <ClassicRoleToken role="GUARD" size={40} className="md:size-[46px]" />
+      </div>
+      <div className="absolute left-[calc(50%+74px)] top-[62%] -translate-x-1/2 -translate-y-1/2 md:left-[calc(50%+92px)]">
+        <ClassicRoleToken role="HUNTER" size={40} className="md:size-[46px]" />
       </div>
     </div>
   );

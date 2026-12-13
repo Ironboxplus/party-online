@@ -8,6 +8,8 @@ export interface PlatformSocket extends PlatformState {
   readonly inviteRoomCode: string;
   readonly myPlayerId: string | null;
   readonly onPluginEvent: (fn: (e: PluginEvent) => void) => () => void;
+  /** 发送房间公屏消息（内容为空时不发送，返回 null）。 */
+  readonly sendRoomChat: (content: string) => string | null;
 }
 
 function readInviteCode(search: string): string {
@@ -41,5 +43,6 @@ export function usePlatformSocket(): PlatformSocket {
     inviteRoomCode,
     myPlayerId: state.session?.playerId ?? null,
     onPluginEvent: (fn) => client.onPluginEvent(fn),
+    sendRoomChat: (content) => client.sendRoomChat(content),
   };
 }

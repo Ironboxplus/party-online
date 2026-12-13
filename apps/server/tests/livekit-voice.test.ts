@@ -12,8 +12,16 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
-import { TokenVerifier } from 'livekit-server-sdk';
-import { voiceTokenResponseSchema, type RoleId, type ServerEvent } from '@online/shared';
+import { RoomServiceClient, TokenVerifier } from 'livekit-server-sdk';
+import {
+  platformServerEventSchema,
+  voiceTokenResponseSchema,
+  type ClassicRoleId,
+  type ClassicWerewolfSnapshot,
+  type PlatformServerEvent,
+  type RoleId,
+  type ServerEvent,
+} from '@online/shared';
 import { createAppServer, type AppServerInstance } from '../src/app.js';
 import {
   LiveKitVoiceService,
@@ -383,6 +391,318 @@ describe('LiveKit 语音控制面与夜晚服务端强制禁言（本地真实 H
       'STRAT_VILLAGE',
     ]);
   });
+
+  it('经典狼人杀按成员粒度 LiveKit 语音隔离：出局者 SFU listParticipants 上 canPublish=false 且强制静轨，存活者 canPublish=true', async () => {
+    //  stateful mock LiveKit Twirp SFU：记录每位参与者最新 permission 并响应 ListParticipants
+    const participantPerms = new Map<
+      string,
+      { canPublish: boolean; canSubscribe: boolean; canPublishSources: string[] }
+    >();
+    const mutedTrackIdentities: string[] = [];
+
+    const lkStateful = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (chunk: Buffer) => chunks.push(chunk));
+      req.on('end', () => {
+        const text = Buffer.concat(chunks).toString('utf8');
+        const body = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+
+        if (req.url === '/twirp/livekit.RoomService/UpdateParticipant') {
+          const id = String(body.identity ?? '');
+          const perm = (body.permission ?? {}) as Record<string, unknown>;
+          const stored = {
+            canPublish: Boolean(perm.canPublish),
+            canSubscribe: Boolean(perm.canSubscribe ?? true),
+            canPublishSources: Array.isArray(perm.canPublishSources)
+              ? (perm.canPublishSources as string[])
+              : [],
+          };
+          participantPerms.set(id, stored);
+          res.end(
+            JSON.stringify({
+              sid: `PA_${id}`,
+              identity: id,
+              state: 'ACTIVE',
+              permission: stored,
+              tracks: [
+                {
+                  sid: `TR_MIC_${id}`,
+                  type: 'AUDIO',
+                  source: 'MICROPHONE',
+                  muted: false,
+                },
+              ],
+            }),
+          );
+          return;
+        }
+
+        if (req.url === '/twirp/livekit.RoomService/MutePublishedTrack') {
+          mutedTrackIdentities.push(String(body.identity ?? ''));
+          res.end(
+            JSON.stringify({
+              track: {
+                sid: String(body.trackSid ?? 'TR_MIC'),
+                type: 'AUDIO',
+                source: 'MICROPHONE',
+                muted: true,
+              },
+            }),
+          );
+          return;
+        }
+
+        if (req.url === '/twirp/livekit.RoomService/ListParticipants') {
+          res.end(
+            JSON.stringify({
+              participants: [...participantPerms.entries()].map(
+                ([identity, perm]) => ({
+                  sid: `PA_${identity}`,
+                  identity,
+                  name: identity,
+                  state: 'ACTIVE',
+                  permission: perm,
+                  tracks: [],
+                }),
+              ),
+            }),
+          );
+          return;
+        }
+
+        res.end(JSON.stringify({}));
+      });
+    });
+
+    await new Promise<void>((resolve) =>
+      lkStateful.listen(0, '127.0.0.1', () => resolve()),
+    );
+    const lkPort = (lkStateful.address() as AddressInfo).port;
+    const lkApiHost = `http://127.0.0.1:${lkPort}`;
+    activeLkServers.push({
+      baseUrl: lkApiHost,
+      calls: [],
+      close: () =>
+        new Promise<void>((resolve) => lkStateful.close(() => resolve())),
+    });
+
+    // 7 人经典局（2 狼 + 预女猎 + 2 民）：第 1 夜刀死 7 号民，天亮后 7 号民出局禁言，其余 6 位存活者保持开麦
+    const deal: ClassicRoleId[] = [
+      'WEREWOLF',
+      'WEREWOLF',
+      'SEER',
+      'WITCH',
+      'HUNTER',
+      'VILLAGER',
+      'VILLAGER',
+    ];
+    const srv = createAppServer({
+      port: 0,
+      heartbeatIntervalMs: 0,
+      timing: { gcIntervalMs: 0 },
+      classicWerewolfOptions: {
+        defaultEnableSheriff: false,
+        timing: {
+          nightStepDurationMs: 4_000,
+          dawnDurationMs: 50,
+          dayDiscussDurationMs: 8_000,
+        },
+        fixedDealProvider: () => deal,
+      },
+      voiceConfig: {
+        livekitUrl: `ws://127.0.0.1:${lkPort}`,
+        livekitApiHost: lkApiHost,
+        apiKey: TEST_LK_KEY,
+        apiSecret: TEST_LK_SECRET,
+      },
+    });
+    activeServers.push(srv);
+    const info = await srv.start();
+
+    const sockets: Array<{
+      ws: import('ws').default;
+      playerId: string;
+      recoveryToken: string;
+      frames: PlatformServerEvent[];
+    }> = [];
+    const WebSocketMod = (await import('ws')).default;
+    let roomCode = '';
+
+    for (let i = 0; i < 7; i++) {
+      const ws = new WebSocketMod(info.wsUrl);
+      const frames: PlatformServerEvent[] = [];
+      ws.on('message', (d) => {
+        frames.push(
+          platformServerEventSchema.parse(JSON.parse(d.toString('utf8'))),
+        );
+      });
+      await new Promise<void>((resolve, reject) => {
+        ws.once('open', () => resolve());
+        ws.once('error', reject);
+      });
+      const cid = cmdId();
+      ws.send(
+        JSON.stringify(
+          i === 0
+            ? {
+                event: 'create_room',
+                commandId: cid,
+                gameId: 'classic-werewolf',
+                nickname: `SFU玩家${i + 1}`,
+              }
+            : {
+                event: 'join_room',
+                commandId: cid,
+                roomCode,
+                nickname: `SFU玩家${i + 1}`,
+              },
+        ),
+      );
+      const deadline = Date.now() + 3_000;
+      let joined: Extract<PlatformServerEvent, { event: 'room_joined' }> | null =
+        null;
+      while (Date.now() < deadline && !joined) {
+        joined =
+          frames.find(
+            (e): e is Extract<PlatformServerEvent, { event: 'room_joined' }> =>
+              e.event === 'room_joined' && e.commandId === cid,
+          ) ?? null;
+        if (!joined) await new Promise((r) => setTimeout(r, 10));
+      }
+      expect(joined).not.toBeNull();
+      if (i === 0) roomCode = joined!.roomCode;
+      sockets.push({
+        ws,
+        playerId: joined!.playerId,
+        recoveryToken: joined!.recoveryToken,
+        frames,
+      });
+    }
+
+    try {
+      const sendCmd = (
+        idx: number,
+        action: string,
+        payload: Record<string, unknown> = {},
+      ) => {
+        sockets[idx]!.ws.send(
+          JSON.stringify({
+            event: 'game_command',
+            commandId: cmdId(),
+            action,
+            payload,
+          }),
+        );
+      };
+      const waitPhase = async (
+        idx: number,
+        pred: (g: ClassicWerewolfSnapshot) => boolean,
+      ) => {
+        const dl = Date.now() + 4_000;
+        while (Date.now() < dl) {
+          for (let i = sockets[idx]!.frames.length - 1; i >= 0; i--) {
+            const f = sockets[idx]!.frames[i]!;
+            if (
+              (f.event === 'room_snapshot' || f.event === 'room_joined') &&
+              pred(f.snapshot.game as unknown as ClassicWerewolfSnapshot)
+            ) {
+              return f.snapshot.game as unknown as ClassicWerewolfSnapshot;
+            }
+          }
+          await new Promise((r) => setTimeout(r, 12));
+        }
+        throw new Error('Timed out waiting for classic werewolf phase');
+      };
+
+      sendCmd(0, 'start_round', { enableSheriff: false });
+      const n1 = await waitPhase(
+        0,
+        (g) => g.phase === 'NIGHT' && g.nightStep === 'WOLF_GUARD_SEER',
+      );
+      const roundId = n1.roundId!;
+
+      // 双狼刀 7 号民（index 6），预言家验 0，女巫不用药 -> 天亮 7 号民出局
+      sendCmd(0, 'wolf_kill', { roundId, targetPlayerId: sockets[6]!.playerId });
+      sendCmd(1, 'wolf_kill', { roundId, targetPlayerId: sockets[6]!.playerId });
+      sendCmd(2, 'seer_check', { roundId, targetPlayerId: sockets[0]!.playerId });
+      await waitPhase(3, (g) => g.phase === 'NIGHT' && g.nightStep === 'WITCH');
+      sendCmd(3, 'witch_action', {
+        roundId,
+        useAntidote: false,
+        poisonTargetId: null,
+      });
+
+      await waitPhase(0, (g) => g.phase === 'DAY_DISCUSS');
+      await new Promise((r) => setTimeout(r, 100));
+
+      // 通过真实 RoomServiceClient.listParticipants 查询 SFU 权威参与者权限：死者 canPublish=false，存活者 canPublish=true！
+      const lkClient = new RoomServiceClient(
+        lkApiHost,
+        TEST_LK_KEY,
+        TEST_LK_SECRET,
+      );
+      const sfuParticipants = await lkClient.listParticipants(
+        formatLiveKitRoomName(roomCode),
+      );
+      expect(sfuParticipants).toHaveLength(7);
+
+      const deadSfu = sfuParticipants.find(
+        (p) => p.identity === sockets[6]!.playerId,
+      );
+      expect(deadSfu?.permission?.canPublish).toBe(false);
+      expect(mutedTrackIdentities).toContain(sockets[6]!.playerId);
+
+      for (let i = 0; i < 6; i++) {
+        const aliveSfu = sfuParticipants.find(
+          (p) => p.identity === sockets[i]!.playerId,
+        );
+        expect(aliveSfu?.permission?.canPublish).toBe(true);
+      }
+
+      // 同时验证 HTTP 令牌签发接口：死者新领 JWT 强制 canPublish=false，存活者 canPublish=true
+      const verifier = new TokenVerifier(TEST_LK_KEY, TEST_LK_SECRET);
+      const deadTokRes = await fetch(
+        `${info.baseUrl}/api/rooms/${roomCode}/voice-token`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            playerId: sockets[6]!.playerId,
+            recoveryToken: sockets[6]!.recoveryToken,
+          }),
+        },
+      );
+      const deadDto = voiceTokenResponseSchema.parse(await deadTokRes.json());
+      expect(deadDto.canPublish).toBe(false);
+      const deadClaims = await verifier.verify(deadDto.token);
+      expect(deadClaims.video?.canPublish).toBe(false);
+
+      const aliveTokRes = await fetch(
+        `${info.baseUrl}/api/rooms/${roomCode}/voice-token`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            playerId: sockets[0]!.playerId,
+            recoveryToken: sockets[0]!.recoveryToken,
+          }),
+        },
+      );
+      const aliveDto = voiceTokenResponseSchema.parse(await aliveTokRes.json());
+      expect(aliveDto.canPublish).toBe(true);
+      const aliveClaims = await verifier.verify(aliveDto.token);
+      expect(aliveClaims.video?.canPublish).toBe(true);
+    } finally {
+      for (const s of sockets) {
+        try {
+          s.ws.terminate();
+        } catch {
+          // ignore
+        }
+      }
+    }
+  });
 });
 
 // 当 CI 或本地设置 LIVEKIT_URL 时自动执行真实 livekit-server 集成验证
@@ -417,6 +737,49 @@ describe.skipIf(!process.env.LIVEKIT_URL)(
       );
       expect(report.applied).toBe(true);
       expect(report.results[0]?.status).toBe('not_in_room');
+
+      // 验证按成员粒度 enforceRoomParticipantPolicies（死者禁言 + 存活者开麦）对真实 LiveKit SFU 生效且 listParticipants 正常响应
+      const perMemberReport = await service.enforceRoomParticipantPolicies(
+        roomCode,
+        [
+          {
+            participantId: 'classic-dead-1',
+            policy: {
+              canPublish: false,
+              canPublishAudio: false,
+              canPublishVideo: false,
+              canPublishScreen: false,
+              canSubscribe: true,
+              reason: 'DEAD_SPECTATOR_MUTE',
+              updatedAt: Date.now() + 10,
+            },
+          },
+          {
+            participantId: 'classic-alive-1',
+            policy: {
+              canPublish: true,
+              canPublishAudio: true,
+              canPublishVideo: false,
+              canPublishScreen: false,
+              canSubscribe: true,
+              reason: 'OPEN_MIC',
+              updatedAt: Date.now() + 10,
+            },
+          },
+        ],
+      );
+      expect(perMemberReport.applied).toBe(true);
+      expect(perMemberReport.results).toHaveLength(2);
+
+      const lkClient = new RoomServiceClient(
+        cfg.livekitApiHost ?? cfg.livekitUrl!.replace(/^ws/i, 'http'),
+        cfg.apiKey!,
+        cfg.apiSecret!,
+      );
+      const participants = await lkClient.listParticipants(
+        formatLiveKitRoomName(roomCode),
+      );
+      expect(Array.isArray(participants)).toBe(true);
     });
   },
 );

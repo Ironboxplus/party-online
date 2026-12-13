@@ -1,21 +1,23 @@
-// 谁是间谍 / 你画我猜大厅阶段共用的准备 / 开局按钮（与议事台底栏同一套金色主按钮）。
+// 谁是间谍 / 你画我猜 / 经典狼人杀大厅阶段共用的准备 / 开局按钮（与议事台底栏同一套金色主按钮）。
 import type { PublicRoomMeta } from '@online/shared';
 import { Check, Play, X } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { tintOf } from '../lib/player-colors';
 import { cn } from '../lib/utils';
 
+/** 准备进度：8 人及以下逐人显示身份色圆点，更多人只显示计数，保证手机端按钮不被撑宽。 */
 export function ReadyDots({ room }: { room: PublicRoomMeta }) {
   const n = room.members.filter((m) => m.isReady).length;
   return (
-    <span className="flex items-center gap-1">
-      {room.members.map((m) => (
-        <span
-          key={m.playerId}
-          className={cn('size-2 rounded-full', !m.isReady && 'border border-current opacity-40')}
-          style={m.isReady ? { background: tintOf(m.colorIndex).color } : undefined}
-        />
-      ))}
+    <span className="flex shrink-0 items-center gap-1">
+      {room.members.length <= 8 &&
+        room.members.map((m) => (
+          <span
+            key={m.playerId}
+            className={cn('size-2 rounded-full', !m.isReady && 'border border-current opacity-40')}
+            style={m.isReady ? { background: tintOf(m.colorIndex).color } : undefined}
+          />
+        ))}
       <span className="tabular ml-0.5 font-mono text-[12px]">
         {n}/{room.members.length}
       </span>
@@ -59,7 +61,7 @@ export function GoldButton({
 }
 
 /**
- * 非房主：准备 / 取消准备；房主：开局（人数满足 minPlayers 后可点）。
+ * 非房主：准备 / 取消准备；房主：开局（人数满足 minPlayers 后可点；blockedReason 非空时禁用并显示原因）。
  */
 export function LobbyReadyStart({
   room,
@@ -70,6 +72,7 @@ export function LobbyReadyStart({
   onToggleReady,
   onStart,
   extra,
+  blockedReason,
 }: {
   room: PublicRoomMeta;
   myPlayerId: string;
@@ -79,17 +82,19 @@ export function LobbyReadyStart({
   onToggleReady: () => void;
   onStart: () => void;
   extra?: ReactNode;
+  blockedReason?: string | null;
 }) {
   const me = room.members.find((m) => m.playerId === myPlayerId);
   const isHost = room.hostPlayerId === myPlayerId;
   const count = room.members.length;
   const enough = count >= minPlayers && count <= maxPlayers;
+  const label = !enough ? (count < minPlayers ? `至少 ${minPlayers} 人` : `最多 ${maxPlayers} 人`) : (blockedReason ?? '开局');
   return (
     <div className="flex min-w-0 flex-wrap items-center justify-center gap-2">
       {extra}
       {isHost ? (
-        <GoldButton testId="start-game-btn" onClick={onStart} disabled={!enough || busy} icon={<Play className="size-4 fill-current" />}>
-          {enough ? '开局' : `至少 ${minPlayers} 人`}
+        <GoldButton testId="start-game-btn" onClick={onStart} disabled={!enough || Boolean(blockedReason) || busy} icon={<Play className="size-4 fill-current" />}>
+          {label}
           <ReadyDots room={room} />
         </GoldButton>
       ) : (

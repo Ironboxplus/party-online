@@ -6,16 +6,21 @@
  * - 收到 session_replaced / 4001 关闭时停止重连；恢复凭证失效（ROOM_NOT_FOUND / RECONNECT_TOKEN_MISMATCH）时清理凭证回大厅；
  * - 每条命令生成唯一 commandId，追踪 inFlightCommandId 与 command_ack / command_error 回执；
  * - 所有入站帧用 @online/shared 的 platformServerEventSchema 校验；
- * - ping/pong 估算服务端时钟偏移。
+ * - ping/pong 估算服务端时钟偏移；
+ * - 房间公屏聊天：快照 room.chatMessages 是历史，room_chat_message 是增量，二者按 id 去重保序合并到
+ *   chatMessages（断线重连后由新快照补齐历史）；离房 / 换房时清空。
  */
 import {
+  normalizeUserText,
   platformServerEventSchema,
   type ClientEvent,
   type GenericRoomSnapshot,
   type MediaPolicy,
   type PlatformServerEvent,
+  type RoomChatMessage,
 } from '@online/shared';
 import { createCommandId } from '../lib/command-id';
+import { mergeById } from '../lib/merge-by-id';
 import {
   clearSession,
   loadSession,
@@ -45,7 +50,14 @@ export interface PlatformState {
   /** 正在进行的建房 / 加入 / 恢复请求（大厅据此显示等待态）。 */
   readonly entryPending: 'create' | 'join' | 'reconnect' | null;
   readonly notice: ClientNotice | null;
+  /** 当前房间公屏聊天（快照历史 + 实时增量，按 id 去重、按发送时间排序）。 */
+  readonly chatMessages: readonly RoomChatMessage[];
 }
+
+/** 客户端保留的公屏消息上限（服务端同样只保留最近若干条）。 */
+export const ROOM_CHAT_CLIENT_CAP = 200;
+/** 公屏单条消息长度上限，与服务端 send_room_chat 校验一致。 */
+export const ROOM_CHAT_MAX_LENGTH = 240;
 
 type CommandBody = ClientEvent extends infer E
   ? E extends { commandId: string }
@@ -141,6 +153,7 @@ export class PlatformClient {
       inFlightCommandId: null,
       entryPending: null,
       notice: null,
+      chatMessages: [],
     };
   }
 
@@ -309,9 +322,11 @@ export class PlatformClient {
         saveSession(this.options.storage, session);
         if (msg.commandId === this.entryCommandId) this.entryCommandId = null;
         if (msg.commandId === this.reconnectCommandId) this.reconnectCommandId = null;
+        const sameRoom = this.state.snapshot?.room.roomCode === msg.roomCode;
         this.set({
           session,
           snapshot: msg.snapshot as GenericRoomSnapshot,
+          chatMessages: mergeById(sameRoom ? this.state.chatMessages : [], msg.snapshot.room.chatMessages, ROOM_CHAT_CLIENT_CAP),
           voicePolicy: latestPolicy(null, msg.snapshot.room.voicePolicy),
           entryPending: null,
           inFlightCommandId:
@@ -327,8 +342,15 @@ export class PlatformClient {
         if (cur && cur.room.roomCode === next.room.roomCode && next.stateVersion < cur.stateVersion) return;
         this.set({
           snapshot: next,
+          chatMessages: mergeById(this.state.chatMessages, next.room.chatMessages, ROOM_CHAT_CLIENT_CAP),
           voicePolicy: latestPolicy(this.state.voicePolicy, next.room.voicePolicy),
         });
+        return;
+      }
+      case 'room_chat_message': {
+        // 只合并当前房间的消息：离房 / 换房后迟到的旧房间消息直接丢弃
+        if (!this.state.session || msg.roomCode !== this.state.session.roomCode) return;
+        this.set({ chatMessages: mergeById(this.state.chatMessages, [msg.message], ROOM_CHAT_CLIENT_CAP) });
         return;
       }
       case 'voice_policy_updated': {
@@ -350,7 +372,7 @@ export class PlatformClient {
           this.reconnectCommandId = null;
           if (msg.code === 'ROOM_NOT_FOUND' || msg.code === 'RECONNECT_TOKEN_MISMATCH' || msg.code === 'UNAUTHORIZED') {
             clearSession(this.options.storage);
-            this.set({ session: null, snapshot: null, voicePolicy: null, entryPending: null });
+            this.set({ session: null, snapshot: null, voicePolicy: null, entryPending: null, chatMessages: [] });
             this.notify('原房间已失效，已返回大厅', 'error');
             return;
           }
@@ -377,7 +399,7 @@ export class PlatformClient {
       }
       case 'left_room': {
         clearSession(this.options.storage);
-        this.set({ session: null, snapshot: null, voicePolicy: null, inFlightCommandId: null });
+        this.set({ session: null, snapshot: null, voicePolicy: null, inFlightCommandId: null, chatMessages: [] });
         return;
       }
       case 'pong': {
@@ -436,12 +458,22 @@ export class PlatformClient {
     if (!sent) {
       // 离线时也允许回到大厅：本地凭证作废，服务端成员随断线宽限回收
       clearSession(this.options.storage);
-      this.set({ session: null, snapshot: null, voicePolicy: null });
+      this.set({ session: null, snapshot: null, voicePolicy: null, chatMessages: [] });
     }
   }
 
   gameCommand(action: string, payload: Record<string, unknown>): string | null {
     return this.send({ event: 'game_command', action, payload });
+  }
+
+  /**
+   * 发送房间公屏消息：先按服务端同一规则规范化（去控制 / 零宽字符、合并空白），空消息不发送。
+   * 夜晚禁言或出局亡灵时服务端会以 CHAT_MUTED 拒绝，界面也会提前禁用输入框。
+   */
+  sendRoomChat(content: string): string | null {
+    const text = normalizeUserText(content).slice(0, ROOM_CHAT_MAX_LENGTH);
+    if (text.length === 0) return null;
+    return this.send({ event: 'send_room_chat', content: text });
   }
 
   dismissNotice(id: number): void {

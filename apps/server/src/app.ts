@@ -30,6 +30,8 @@ import type { ServerTimingConfig } from './config.js';
 import type { GamePlugin } from './platform/GamePlugin.js';
 import { GamePluginRegistry } from './platform/GamePluginRegistry.js';
 import { PlatformRoomManager } from './platform/PlatformRoomManager.js';
+import { createClassicWerewolfPlugin } from './plugins/classic-werewolf/ClassicWerewolfPlugin.js';
+import type { ClassicWerewolfSessionOptions } from './plugins/classic-werewolf/ClassicWerewolfSession.js';
 import { createDrawGuessPlugin } from './plugins/draw-guess/DrawGuessPlugin.js';
 import type { DrawGuessSessionOptions } from './plugins/draw-guess/DrawGuessSession.js';
 import { createOneNightWerewolfPlugin } from './plugins/one-night-werewolf/OneNightWerewolfPlugin.js';
@@ -67,6 +69,7 @@ export interface AppServerOptions {
   readonly fixedDealProvider?: () => readonly RoleId[] | undefined;
   readonly spyfallOptions?: SpyfallSessionOptions;
   readonly drawGuessOptions?: DrawGuessSessionOptions;
+  readonly classicWerewolfOptions?: ClassicWerewolfSessionOptions;
   readonly voiceConfig?: LiveKitVoiceConfig;
   readonly voiceService?: LiveKitVoiceService;
   /** WS 协议级 ping/pong 心跳间隔（ms）；传 0 关闭心跳。默认 15000ms。 */
@@ -107,6 +110,7 @@ export function createDefaultPluginRegistry(options?: {
   readonly fixedDealProvider?: () => readonly RoleId[] | undefined;
   readonly spyfallOptions?: SpyfallSessionOptions;
   readonly drawGuessOptions?: DrawGuessSessionOptions;
+  readonly classicWerewolfOptions?: ClassicWerewolfSessionOptions;
   readonly extraPlugins?: readonly GamePlugin[];
 }): GamePluginRegistry {
   const registry = new GamePluginRegistry();
@@ -116,6 +120,7 @@ export function createDefaultPluginRegistry(options?: {
       fixedDealProvider: options?.fixedDealProvider,
     }),
   );
+  registry.register(createClassicWerewolfPlugin(options?.classicWerewolfOptions));
   registry.register(createSpyfallPlugin(options?.spyfallOptions));
   registry.register(createDrawGuessPlugin(options?.drawGuessOptions));
   if (options?.extraPlugins) {
@@ -136,6 +141,7 @@ export function createAppServer(
       fixedDealProvider: options.fixedDealProvider,
       spyfallOptions: options.spyfallOptions,
       drawGuessOptions: options.drawGuessOptions,
+      classicWerewolfOptions: options.classicWerewolfOptions,
       extraPlugins: options.extraPlugins,
     });
 

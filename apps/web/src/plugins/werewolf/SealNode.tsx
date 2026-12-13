@@ -1,11 +1,11 @@
 // 移植自定稿原型 components/SealNode.tsx。
-// 中央封印位：星盘上的圆形石板凹槽。未查验=哑光深空封印纹（刻度环 + 八芒星刻痕）；
-// 可查验时封印环呼吸发光；查验 / 结算时原地揭开光晕露出圆形身份纹章。
+// 中央席：星盘上的圆形石板凹槽，代表开局时未发给任何玩家的身份。未查验=哑光深空封印纹（刻度环 + 八芒星刻痕）；
+// 可查验时封印环呼吸发光；查验 / 结算时原地揭开光晕露出圆形身份纹章。下方标「中央席 N · 未发身份」。
 import { motion } from "motion/react";
 import { useId } from "react";
 import type { CenterSeatId, RoleId } from "@online/shared";
-import { cn } from "../../lib/utils";
-import { CENTER_LABEL, type Sticker } from "./view-model";
+import { Tip } from "../../components/Tip";
+import { CENTER_HINT, CENTER_LABEL, CENTER_SUBTITLE, type Sticker } from "./view-model";
 import { InitialBadge, MemoryMark } from "./Marks";
 import { RoleToken } from "./RoleToken";
 import { RevealHalo, onRim, type NodeTarget } from "./SeatNode";
@@ -18,7 +18,8 @@ export interface SealNodeProps {
   selectedIndex?: number;
   sticker?: Sticker | null;
   initial?: { role: RoleId; changed: boolean } | null;
-  compact?: boolean;
+  /** 圆盘直径（像素）。 */
+  diameter: number;
   dim?: boolean;
   highlight?: boolean;
   ariaLabel: string;
@@ -28,9 +29,11 @@ export interface SealNodeProps {
 
 export function SealNode(p: SealNodeProps) {
   const interactive = Boolean(p.onClick);
+  const d = p.diameter;
+  const markSize = Math.round(Math.max(20, Math.min(28, d * 0.4)));
   return (
-    <motion.div animate={{ opacity: p.dim ? 0.35 : 1 }} className="relative flex flex-col items-center gap-1.5" onPointerEnter={() => p.onHover?.(true)} onPointerLeave={() => p.onHover?.(false)}>
-      <div className={cn("relative", p.compact ? "size-[48px] md:size-[80px]" : "size-[62px] md:size-[80px]")}>
+    <motion.div animate={{ opacity: p.dim ? 0.35 : 1 }} className="relative flex flex-col items-center gap-1" onPointerEnter={() => p.onHover?.(true)} onPointerLeave={() => p.onHover?.(false)}>
+      <div className="relative" style={{ width: d, height: d }}>
         {p.target === "legal" && <span className="pointer-events-none absolute -inset-[7px] animate-breathe rounded-full border-2 border-gold shadow-[0_0_20px_4px_rgba(208,173,102,0.4)]" />}
         {p.target === "selected" && <span className="pointer-events-none absolute -inset-[7px] rounded-full border-[2.5px] border-amber bg-amber/10 shadow-[0_0_24px_6px_rgba(226,167,62,0.5)]" />}
         {p.highlight && <span className="pointer-events-none absolute -inset-[5px] rounded-full border-2 border-ivory-50/80 shadow-[0_0_20px_2px_rgba(246,244,239,0.35)]" />}
@@ -53,7 +56,7 @@ export function SealNode(p: SealNodeProps) {
               transition={{ type: "spring", stiffness: 200, damping: 16 }}
               className="block size-full"
             >
-              <RoleToken role={p.role} size={80} className="size-full" />
+              <RoleToken role={p.role} size={d} className="size-full" />
             </motion.span>
           ) : (
             <SealFace />
@@ -62,12 +65,12 @@ export function SealNode(p: SealNodeProps) {
         {p.role && p.glowKey !== undefined && <RevealHalo key={p.glowKey} />}
         {p.sticker && (
           <span className="absolute z-20" style={onRim(-45)}>
-            <MemoryMark sticker={p.sticker} size={p.compact ? 24 : 28} className="relative" />
+            <MemoryMark sticker={p.sticker} size={markSize} className="relative" />
           </span>
         )}
         {p.initial && (
           <span className="absolute z-20" style={onRim(-135)}>
-            <InitialBadge role={p.initial.role} changed={p.initial.changed} size={p.compact ? 22 : 26} className="relative" />
+            <InitialBadge role={p.initial.role} changed={p.initial.changed} size={markSize - 2} className="relative" />
           </span>
         )}
         {p.selectedIndex !== undefined && (
@@ -76,9 +79,12 @@ export function SealNode(p: SealNodeProps) {
           </span>
         )}
       </div>
-      <span data-anchor={`cap-${p.slot}`} className="text-[11px] font-medium leading-none tracking-wider text-ivory-200/60">
-        {CENTER_LABEL[p.slot]}
-      </span>
+      <Tip text={CENTER_HINT}>
+        <span data-anchor={`cap-${p.slot}`} className="flex cursor-help flex-col items-center gap-0.5 whitespace-nowrap leading-none">
+          <span className="text-[11px] font-medium tracking-wider text-ivory-200/75">{CENTER_LABEL[p.slot]}</span>
+          <span className="text-[9px] tracking-wider text-ivory-200/45 md:text-[10px]">{CENTER_SUBTITLE}</span>
+        </span>
+      </Tip>
     </motion.div>
   );
 }
