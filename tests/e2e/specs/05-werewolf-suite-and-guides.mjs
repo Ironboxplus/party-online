@@ -115,14 +115,14 @@ async function verifyGuidesAndFivePlayerOneNight(browser) {
     assert.equal(classicGuideGameId, 'classic-werewolf');
     await p0.page.getByTestId('game-guide-close').click();
 
-    // 2. 创建 5 人一夜终极狼人杀房间并全员加入
+    // 2. 创建 5 人一夜终极狼人杀房间并按序加入（保证 SEAT_0..SEAT_4 对应 p0..p4）
     const roomCode = await createRoomViaUi(p0, {
       nickname: p0.name,
       gameId: 'one-night-werewolf',
     });
-    await Promise.all(
-      [p1, p2, p3, p4].map((p) => joinRoomViaUi(p, { nickname: p.name, roomCode })),
-    );
+    for (const p of [p1, p2, p3, p4]) {
+      await joinRoomViaUi(p, { nickname: p.name, roomCode });
+    }
 
     // 验证房内顶栏常驻教程入口可正常打开且不退出房间
     await p4.page.getByTestId('header-guide-btn').click();
@@ -258,9 +258,9 @@ async function verifySixPlayerClassicWerewolf(browser) {
       nickname: p0.name,
       gameId: 'classic-werewolf',
     });
-    await Promise.all(
-      [p1, p2, p3, p4, p5].map((p) => joinRoomViaUi(p, { nickname: p.name, roomCode })),
-    );
+    for (const p of [p1, p2, p3, p4, p5]) {
+      await joinRoomViaUi(p, { nickname: p.name, roomCode });
+    }
 
     // 房主关闭首日警长竞选（直接走主线昼夜流程），全员准备开局
     const sheriffToggle = p0.page.getByTestId('classic-sheriff-toggle');
