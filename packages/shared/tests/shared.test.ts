@@ -1,0 +1,296 @@
+import { describe, expect, it } from 'vitest';
+import {
+  ERROR_CODES,
+  ERROR_MESSAGES,
+  GAME_CATALOG,
+  GAME_INTEGRATION_MODES,
+  GAME_PHASE_LABELS,
+  NIGHT_PHASE_LABELS,
+  PUBLIC_NIGHT_PHASE_ORDER,
+  ROLE_DICTIONARY,
+  STANDARD_THREE_PLAYER_DECK,
+  V1_ROLE_IDS,
+  clientEventSchema,
+  createMediaPolicy,
+  derivePublicNightSchedule,
+  findGameCatalogEntry,
+  getErrorMessage,
+  isPlayableGameId,
+  platformServerEventSchema,
+  serverEventSchema,
+  validateDeckConfig,
+  voiceTokenRequestSchema,
+  voiceTokenResponseSchema,
+} from '../src/index.js';
+
+describe('GAME_CATALOG 多形态插件清单与 MediaPolicy', () => {
+  it('首版仅开放 one-night-werewolf，且清单覆盖全部 3 种游戏接入形态', () => {
+    const playable = GAME_CATALOG.filter((item) => item.status === 'available');
+    expect(playable.map((item) => item.id)).toEqual(['one-night-werewolf']);
+    const planned = GAME_CATALOG.filter((item) => item.status === 'planned');
+    expect(planned.length).toBeGreaterThanOrEqual(3);
+
+    const modesPresent = new Set(GAME_CATALOG.map((item) => item.integrationMode));
+    for (const mode of GAME_INTEGRATION_MODES) {
+      expect(modesPresent.has(mode)).toBe(true);
+    }
+
+    expect(isPlayableGameId('one-night-werewolf')).toBe(true);
+    expect(isPlayableGameId('noita-coop-mod')).toBe(false);
+    expect(isPlayableGameId('remote-couch-stream')).toBe(false);
+    expect(findGameCatalogEntry('one-night-werewolf')?.mediaCapabilities).toEqual({
+      audio: true,
+      video: false,
+      screenShare: false,
+      dataChannel: false,
+    });
+  });
+
+  it('createMediaPolicy 精确汇总 canPublish 兼容字段与细粒度音视频权限', () => {
+    const muted = createMediaPolicy({
+      canPublishAudio: false,
+      canPublishVideo: false,
+      canPublishScreen: false,
+      reason: 'NIGHT_MUTE',
+      updatedAt: 1000,
+    });
+    expect(muted.canPublish).toBe(false);
+    expect(muted.canSubscribe).toBe(true);
+
+    const streamHost = createMediaPolicy({
+      canPublishAudio: true,
+      canPublishVideo: false,
+      canPublishScreen: true,
+      reason: 'STREAM_HOST_ONLY',
+      updatedAt: 2000,
+    });
+    expect(streamHost.canPublish).toBe(true);
+    expect(streamHost.canPublishScreen).toBe(true);
+    expect(streamHost.canPublishVideo).toBe(false);
+  });
+
+  it('协议支持通用 game_command 与平台级多插件快照校验', () => {
+    expect(
+      clientEventSchema.safeParse({
+        event: 'game_command',
+        commandId: 'cmd-plugin-1',
+        action: 'sync_mod_seed',
+        payload: { seed: 42 },
+      }).success,
+    ).toBe(true);
+
+    expect(
+      platformServerEventSchema.safeParse({
+        event: 'room_snapshot',
+        snapshot: {
+          stateVersion: 2,
+          serverTime: 1000,
+          room: {
+            roomCode: 'AB23',
+            gameId: 'custom-mod-game',
+            hostPlayerId: 'p-1',
+            members: [],
+            voicePolicy: createMediaPolicy({
+              canPublishAudio: true,
+              reason: 'OPEN_MIC',
+              updatedAt: 1000,
+            }),
+          },
+          game: { phase: 'ACTIVE', seed: 42 },
+        },
+      }).success,
+    ).toBe(true);
+  });
+});
+
+describe('中文角色词典、阶段名称与错误文案', () => {
+  it('覆盖全部 5 种首版基础角色且全为中文名称与说明', () => {
+    expect(V1_ROLE_IDS).toEqual([
+      'WEREWOLF',
+      'SEER',
+      'ROBBER',
+      'TROUBLEMAKER',
+      'VILLAGER',
+    ]);
+    for (const roleId of V1_ROLE_IDS) {
+      const def = ROLE_DICTIONARY[roleId];
+      expect(def.nameZh).toMatch(/[\u4e00-\u9fa5]/);
+      expect(def.summaryZh).toMatch(/[\u4e00-\u9fa5]/);
+      expect(def.nightInstructionZh).toMatch(/[\u4e00-\u9fa5]/);
+    }
+    expect(GAME_PHASE_LABELS.LOBBY).toBe('准备大厅');
+    expect(NIGHT_PHASE_LABELS.PHASE_WEREWOLVES).toBe('狼人回合');
+  });
+
+  it('100% 错误码均映射为中文，无英文兜底漏出', () => {
+    for (const code of ERROR_CODES) {
+      const message = getErrorMessage(code);
+      expect(message).toBe(ERROR_MESSAGES[code]);
+      expect(message.length).toBeGreaterThan(2);
+      expect(message).toMatch(/[\u4e00-\u9fa5]/);
+      // 不含常见英文错误句式
+      expect(message).not.toMatch(/^(Error|Invalid|Room not found|Unauthorized)/i);
+    }
+  });
+});
+
+describe('6 牌规则配置与固定公开夜晚日程', () => {
+  it('标准 6 牌通过校验并产出固定 4 阶段公开日程', () => {
+    expect(STANDARD_THREE_PLAYER_DECK).toHaveLength(6);
+    expect(validateDeckConfig(STANDARD_THREE_PLAYER_DECK, 3)).toEqual({
+      valid: true,
+      errorCode: null,
+      errorMessage: null,
+    });
+    expect(derivePublicNightSchedule(STANDARD_THREE_PLAYER_DECK)).toEqual([
+      ...PUBLIC_NIGHT_PHASE_ORDER,
+    ]);
+  });
+
+  it('拒绝人数不符、牌数不对、无狼人或超过单角色上限的配置', () => {
+    expect(validateDeckConfig(STANDARD_THREE_PLAYER_DECK, 2).errorCode).toBe(
+      'INVALID_PLAYER_COUNT',
+    );
+    expect(validateDeckConfig(['WEREWOLF', 'SEER', 'ROBBER'], 3).errorCode).toBe(
+      'INVALID_ROLE_CONFIG',
+    );
+    expect(
+      validateDeckConfig(
+        ['SEER', 'ROBBER', 'TROUBLEMAKER', 'VILLAGER', 'VILLAGER', 'VILLAGER'],
+        3,
+      ).errorCode,
+    ).toBe('INVALID_ROLE_CONFIG');
+    expect(
+      validateDeckConfig(
+        ['WEREWOLF', 'SEER', 'SEER', 'ROBBER', 'TROUBLEMAKER', 'VILLAGER'],
+        3,
+      ).errorCode,
+    ).toBe('INVALID_ROLE_CONFIG');
+  });
+});
+
+describe('Zod v4 协议 Schema 边界校验', () => {
+  it('规范化 roomCode 与 nickname，并强制要求 commandId / roundId / phaseId', () => {
+    const createParsed = clientEventSchema.safeParse({
+      event: 'create_room',
+      commandId: 'cmd-1',
+      nickname: '  阿明  ',
+    });
+    expect(createParsed.success).toBe(true);
+    if (createParsed.success && createParsed.data.event === 'create_room') {
+      expect(createParsed.data.nickname).toBe('阿明');
+      expect(createParsed.data.gameId).toBe('one-night-werewolf');
+    }
+
+    const joinParsed = clientEventSchema.safeParse({
+      event: 'join_room',
+      commandId: 'cmd-2',
+      roomCode: ' ab23 ',
+      nickname: '小红',
+    });
+    expect(joinParsed.success).toBe(true);
+    if (joinParsed.success && joinParsed.data.event === 'join_room') {
+      expect(joinParsed.data.roomCode).toBe('AB23');
+    }
+
+    // 缺少 commandId 被拒
+    expect(
+      clientEventSchema.safeParse({
+        event: 'start_game',
+      }).success,
+    ).toBe(false);
+
+    // 夜晚行动缺少 roundId 或 phaseId 被拒
+    expect(
+      clientEventSchema.safeParse({
+        event: 'submit_night_action',
+        commandId: 'cmd-3',
+        action: { actionType: 'LONE_WOLF_PEEK', targetSeatId: 'CENTER_0' },
+      }).success,
+    ).toBe(false);
+
+    // 合法孤狼查验通过
+    expect(
+      clientEventSchema.safeParse({
+        event: 'submit_night_action',
+        commandId: 'cmd-4',
+        roundId: 'round-1',
+        phaseId: 'PHASE_WEREWOLVES',
+        action: { actionType: 'LONE_WOLF_PEEK', targetSeatId: 'CENTER_1' },
+      }).success,
+    ).toBe(true);
+  });
+
+  it('拒绝空白昵称、含混淆字符房间码与未知角色', () => {
+    expect(
+      clientEventSchema.safeParse({
+        event: 'create_room',
+        commandId: 'cmd-1',
+        nickname: '   ',
+      }).success,
+    ).toBe(false);
+
+    // 0/O/I/1 不在合法房间码字符集
+    expect(
+      clientEventSchema.safeParse({
+        event: 'join_room',
+        commandId: 'cmd-2',
+        roomCode: '0O1I',
+        nickname: '测试',
+      }).success,
+    ).toBe(false);
+
+    // 扩展角色 MINION 不允许进入首版协议
+    expect(
+      clientEventSchema.safeParse({
+        event: 'update_role_config',
+        commandId: 'cmd-3',
+        roleIds: ['WEREWOLF', 'MINION', 'SEER', 'ROBBER', 'TROUBLEMAKER', 'VILLAGER'],
+      }).success,
+    ).toBe(false);
+  });
+
+  it('校验语音令牌请求与响应 Schema 及公开阶段广播结构', () => {
+    expect(
+      voiceTokenRequestSchema.safeParse({
+        playerId: 'p-1',
+        recoveryToken: 'token-1234567890abcdef',
+      }).success,
+    ).toBe(true);
+
+    expect(
+      voiceTokenRequestSchema.safeParse({
+        playerId: 'p-1',
+        recoveryToken: 'short',
+      }).success,
+    ).toBe(false);
+
+    expect(
+      voiceTokenResponseSchema.safeParse({
+        url: 'ws://127.0.0.1:7880',
+        token: 'jwt-token-sample',
+        roomName: 'room-ab23',
+        identity: 'p-1',
+        expiresAt: 1_700_000_600_000,
+        canPublish: true,
+        iceServers: [
+          {
+            urls: ['stun:stun.example.com:3478'],
+          },
+        ],
+      }).success,
+    ).toBe(true);
+
+    expect(
+      serverEventSchema.safeParse({
+        event: 'public_phase_changed',
+        roundId: 'round-1',
+        phase: 'NIGHT',
+        nightPhaseId: 'PHASE_WEREWOLVES',
+        nightPhaseIndex: 0,
+        phaseStartedAt: 1000,
+        phaseEndsAt: 13000,
+      }).success,
+    ).toBe(true);
+  });
+});

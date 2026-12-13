@@ -1,0 +1,22 @@
+# Private process docs & planning artifacts (never commit)
+WORKLIST.md
+JOURNAL.md
+PLAN.md
+PLAN-*.md
+AGENTS.md
+docs/
+
+# Environment & secrets
+.env
+.env*
+
+# Dependencies & build outputs
+node_modules/
+dist/
+coverage/
+*.log
+*.tsbuildinfo
+
+# OS / editor noise
+.DS_Store
+Thumbs.db

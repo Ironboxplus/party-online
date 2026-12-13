@@ -1,0 +1,43 @@
+{
+  "name": "@online/webrtc",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./turn-rest": {
+      "types": "./dist/turn-rest.d.ts",
+      "import": "./dist/turn-rest.js"
+    },
+    "./connection-route": {
+      "types": "./dist/connection-route.d.ts",
+      "import": "./dist/connection-route.js"
+    },
+    "./audio-webrtc-stats": {
+      "types": "./dist/audio-webrtc-stats.d.ts",
+      "import": "./dist/audio-webrtc-stats.js"
+    },
+    "./ice-validation": {
+      "types": "./dist/ice-validation.d.ts",
+      "import": "./dist/ice-validation.js"
+    },
+    "./voice-session-observer": {
+      "types": "./dist/voice-session-observer.d.ts",
+      "import": "./dist/voice-session-observer.js"
+    },
+    "./media-profiles": {
+      "types": "./dist/media-profiles.d.ts",
+      "import": "./dist/media-profiles.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.typecheck.json --noEmit",
+    "test": "vitest run"
+  }
+}

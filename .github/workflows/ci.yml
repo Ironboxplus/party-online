@@ -1,0 +1,145 @@
+name: CI
+
+on:
+  push:
+    branches: ["main", "ci/**"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+    inputs:
+      reason:
+        description: "触发原因（例如：双绿全量复跑）"
+        required: false
+        default: "manual-rerun"
+
+# 按 commit 并发，确保并行修复提交不互相取消正在运行的旧 commit CI
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  typecheck-and-unit:
+    name: Typecheck & Unit / Resilience Suite
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "pnpm"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build workspace
+        run: pnpm build
+
+      - name: Typecheck workspace
+        run: pnpm typecheck
+
+      - name: Run full unit, privacy, plugin & WS fault-proxy resilience tests
+        run: pnpm test
+
+  real-livekit-integration:
+    name: Real LiveKit v1.14.0 SFU Integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "pnpm"
+
+      - name: Cache LiveKit server binary
+        id: livekit-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/livekit-v1.14.0
+          key: livekit-server-linux-amd64-v1.14.0
+
+      - name: Download LiveKit server v1.14.0
+        if: steps.livekit-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/.local/livekit-v1.14.0
+          curl -fsSL https://github.com/livekit/livekit/releases/download/v1.14.0/livekit_1.14.0_linux_amd64.tar.gz \
+            | tar -xz -C ~/.local/livekit-v1.14.0
+          chmod +x ~/.local/livekit-v1.14.0/livekit-server
+
+      - name: Install dependencies & build
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+
+      - name: Start real LiveKit server (--dev) and run integration suite
+        env:
+          LIVEKIT_URL: ws://127.0.0.1:7880
+          LIVEKIT_API_HOST: http://127.0.0.1:7880
+          LIVEKIT_API_KEY: devkey
+          LIVEKIT_API_SECRET: secret
+        run: |
+          ~/.local/livekit-v1.14.0/livekit-server --dev --bind 127.0.0.1 --node-ip 127.0.0.1 > /tmp/livekit.log 2>&1 &
+          LK_PID=$!
+          trap 'kill $LK_PID 2>/dev/null || true' EXIT
+
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:7880/ > /dev/null 2>&1; then
+              echo "LiveKit server ready"
+              break
+            fi
+            sleep 0.5
+          done
+
+          pnpm --filter @online/server exec vitest run tests/livekit-voice.test.ts
+
+  hygiene-and-build-pin:
+    name: Hygiene Scan & Artifact Hash Pin
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Verify zero private docs or credentials in repository
+        run: |
+          set -euo pipefail
+          for forbidden in WORKLIST.md JOURNAL.md PLAN.md AGENTS.md; do
+            if [ -e "$forbidden" ]; then
+              echo "FORBIDDEN PRIVATE FILE FOUND: $forbidden"
+              exit 1
+            fi
+          done
+          if [ -d "docs" ]; then
+            echo "FORBIDDEN PRIVATE DIR FOUND: docs/"
+            exit 1
+          fi
+          ! grep -rnE '(BEGIN [A-Z ]*PRIVATE KEY|gh[op]_[A-Za-z0-9]{20,}|s[k]-[A-Za-z0-9]{20,}|[A-Za-z]:\\Users\\)' packages apps README.md CONTRIBUTING_GAMES.md
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "pnpm"
+
+      - name: Build & compute pinned artifact SHA-256
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+          find packages apps -path "*/dist/*" -type f | sort | xargs sha256sum | tee dist-sha256.txt
+          echo "Commit: $(git rev-parse HEAD)"
