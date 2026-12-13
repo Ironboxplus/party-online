@@ -8,7 +8,9 @@
     "test": "pnpm -r --if-present test",
     "build": "pnpm -r --if-present build",
     "build:server": "pnpm --filter @online/server... build",
-    "dev:server": "pnpm --filter @online/server dev"
+    "dev:server": "pnpm --filter @online/server dev",
+    "dev:web": "pnpm --filter @online/web dev",
+    "build:web": "pnpm --filter @online/web... build"
   },
   "devDependencies": {
     "@types/node": "^22.15.3",

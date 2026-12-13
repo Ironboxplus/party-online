@@ -17,6 +17,10 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.sha }}
   cancel-in-progress: true
 
+env:
+  PLAYWRIGHT_VERSION: "1.56.1"
+  LIVEKIT_VERSION: "1.14.0"
+
 jobs:
   typecheck-and-unit:
     name: Typecheck & Unit / Resilience Suite
@@ -38,7 +42,7 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Build workspace
+      - name: Build workspace (shared, webrtc, server, web)
         run: pnpm build
 
       - name: Typecheck workspace
@@ -105,6 +109,180 @@ jobs:
 
           pnpm --filter @online/server exec vitest run tests/livekit-voice.test.ts
 
+  e2e-three-browsers-all-games:
+    name: E2E Three Browsers + LiveKit Audio (All 3 Games)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "pnpm"
+
+      - name: Install workspace dependencies & build all packages + web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+
+      - name: Cache LiveKit server binary
+        id: livekit-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/livekit-v1.14.0
+          key: livekit-server-linux-amd64-v1.14.0
+
+      - name: Download LiveKit server v1.14.0
+        if: steps.livekit-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/.local/livekit-v1.14.0
+          curl -fsSL https://github.com/livekit/livekit/releases/download/v1.14.0/livekit_1.14.0_linux_amd64.tar.gz \
+            | tar -xz -C ~/.local/livekit-v1.14.0
+          chmod +x ~/.local/livekit-v1.14.0/livekit-server
+
+      - name: Cache Playwright Chromium browser
+        id: pw-browser-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ms-playwright-chromium-linux-${{ env.PLAYWRIGHT_VERSION }}
+
+      - name: Install isolated Playwright runner (zero repo lockfile mutation)
+        run: |
+          mkdir -p /tmp/pw-runner
+          printf '{"name":"pw-runner","private":true}\n' > /tmp/pw-runner/package.json
+          pnpm --dir /tmp/pw-runner add --config.strict-dep-builds=false playwright@${{ env.PLAYWRIGHT_VERSION }}
+          if [ "${{ steps.pw-browser-cache.outputs.cache-hit }}" != "true" ]; then
+            /tmp/pw-runner/node_modules/.bin/playwright install chromium
+          fi
+          /tmp/pw-runner/node_modules/.bin/playwright install-deps chromium
+
+      - name: Run 3-browser E2E suites (Werewolf + LiveKit + Spyfall + DrawGuess)
+        env:
+          PLAYWRIGHT_MODULE_PATH: /tmp/pw-runner
+          LIVEKIT_URL: ws://127.0.0.1:7880
+          LIVEKIT_API_HOST: http://127.0.0.1:7880
+          LIVEKIT_API_KEY: devkey
+          LIVEKIT_API_SECRET: secret
+        run: |
+          ~/.local/livekit-v1.14.0/livekit-server --dev --bind 127.0.0.1 --node-ip 127.0.0.1 > /tmp/livekit-e2e.log 2>&1 &
+          LK_PID=$!
+          trap 'kill $LK_PID 2>/dev/null || true' EXIT
+
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:7880/ > /dev/null 2>&1; then
+              echo "LiveKit server ready for E2E"
+              break
+            fi
+            sleep 0.5
+          done
+
+          node tests/e2e/run-all.mjs
+
+  e2e-webrtc-netem-weak-net:
+    name: E2E WebRTC Audio tc netem Weak-Net Matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "pnpm"
+
+      - name: Install workspace dependencies & build all packages + web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+
+      - name: Ensure iproute2 (tc) and sch_netem are available
+        run: |
+          if ! command -v tc >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y iproute2
+          fi
+          sudo modprobe sch_netem || true
+          tc -V
+
+      - name: Cache LiveKit server binary
+        id: livekit-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/livekit-v1.14.0
+          key: livekit-server-linux-amd64-v1.14.0
+
+      - name: Download LiveKit server v1.14.0
+        if: steps.livekit-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/.local/livekit-v1.14.0
+          curl -fsSL https://github.com/livekit/livekit/releases/download/v1.14.0/livekit_1.14.0_linux_amd64.tar.gz \
+            | tar -xz -C ~/.local/livekit-v1.14.0
+          chmod +x ~/.local/livekit-v1.14.0/livekit-server
+
+      - name: Cache Playwright Chromium browser
+        id: pw-browser-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ms-playwright-chromium-linux-${{ env.PLAYWRIGHT_VERSION }}
+
+      - name: Install isolated Playwright runner (zero repo lockfile mutation)
+        run: |
+          mkdir -p /tmp/pw-runner
+          printf '{"name":"pw-runner","private":true}\n' > /tmp/pw-runner/package.json
+          pnpm --dir /tmp/pw-runner add --config.strict-dep-builds=false playwright@${{ env.PLAYWRIGHT_VERSION }}
+          if [ "${{ steps.pw-browser-cache.outputs.cache-hit }}" != "true" ]; then
+            /tmp/pw-runner/node_modules/.bin/playwright install chromium
+          fi
+          /tmp/pw-runner/node_modules/.bin/playwright install-deps chromium
+
+      - name: Run real LiveKit + Chromium tc netem 4-tier weak-network matrix
+        env:
+          NETEM_ENABLED: "1"
+          PLAYWRIGHT_MODULE_PATH: /tmp/pw-runner
+          LIVEKIT_URL: ws://127.0.0.1:7880
+          LIVEKIT_API_HOST: http://127.0.0.1:7880
+          LIVEKIT_API_KEY: devkey
+          LIVEKIT_API_SECRET: secret
+        run: |
+          ~/.local/livekit-v1.14.0/livekit-server --dev --bind 127.0.0.1 --node-ip 127.0.0.1 > /tmp/livekit-netem.log 2>&1 &
+          LK_PID=$!
+          trap 'sudo tc qdisc del dev lo root 2>/dev/null || true; kill $LK_PID 2>/dev/null || true' EXIT
+
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:7880/ > /dev/null 2>&1; then
+              echo "LiveKit server ready for netem matrix"
+              break
+            fi
+            sleep 0.5
+          done
+
+          node tests/e2e/run-netem.mjs
+
+      - name: Cleanup lo qdisc safeguard
+        if: always()
+        run: sudo tc qdisc del dev lo root 2>/dev/null || true
+
+      - name: Upload weak-network audio report artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: webrtc-weak-net-report
+          path: tests/e2e/weak-net-report.json
+          if-no-files-found: warn
+
   hygiene-and-build-pin:
     name: Hygiene Scan & Artifact Hash Pin
     runs-on: ubuntu-latest
@@ -126,7 +304,7 @@ jobs:
             echo "FORBIDDEN PRIVATE DIR FOUND: docs/"
             exit 1
           fi
-          ! grep -rnE '(BEGIN [A-Z ]*PRIVATE KEY|gh[op]_[A-Za-z0-9]{20,}|s[k]-[A-Za-z0-9]{20,}|[A-Za-z]:\\Users\\)' packages apps README.md CONTRIBUTING_GAMES.md
+          ! grep -rnE '(BEGIN [A-Z ]*PRIVATE KEY|gh[op]_[A-Za-z0-9]{20,}|s[k]-[A-Za-z0-9]{20,}|[A-Za-z]:\\Users\\)' packages apps tests README.md CONTRIBUTING_GAMES.md
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4

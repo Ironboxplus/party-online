@@ -1,0 +1,116 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Noto Sans SC", "PingFang SC", "Microsoft YaHei", "Source Han Sans SC", system-ui, sans-serif;
+  --font-serif: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "STSong", serif;
+  --font-mono: "JetBrains Mono", "Cascadia Mono", "Consolas", ui-monospace, monospace;
+
+  /* 平台底面：深石墨 / 石板灰 */
+  --color-base-950: #0c0e12;
+  --color-base-900: #12151b;
+  --color-base-800: #181c24;
+  --color-base-700: #1f2430;
+  --color-base-600: #283040;
+  --color-base-500: #354055;
+
+  --color-ivory-50: #f6f4ef;
+  --color-ivory-100: #e9e6df;
+  --color-ivory-200: #cfcac0;
+  --color-ivory-300: #aaa498;
+  --color-ink: #262a33;
+
+  --color-wolf: #c4553a;
+  --color-moon: #5b7fc0;
+  --color-gold: #d0ad66;
+  --color-amber: #e2a73e;
+  --color-speak: #3ddc97;
+  --color-nightlock: #6a55b8;
+  --color-warn: #e0a84a;
+  --color-bad: #e06a55;
+
+  --color-border: rgba(214, 220, 235, 0.1);
+
+  --shadow-node: 0 14px 30px -12px rgba(0, 0, 0, 0.75), 0 2px 6px rgba(0, 0, 0, 0.4);
+  --shadow-float: 0 18px 40px -12px rgba(0, 0, 0, 0.7), 0 2px 8px rgba(0, 0, 0, 0.4);
+
+  --animate-breathe: breathe 1.8s ease-in-out infinite;
+
+  @keyframes breathe {
+    0%, 100% { opacity: 0.45; transform: scale(1); }
+    50% { opacity: 1; transform: scale(1.06); }
+  }
+}
+
+@layer base {
+  *, ::before, ::after {
+    border-color: var(--color-border);
+  }
+  html, body, #root {
+    height: 100%;
+  }
+  body {
+    margin: 0;
+    background: var(--color-base-950);
+    color: var(--color-ivory-100);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    overflow-x: hidden;
+  }
+  button {
+    cursor: pointer;
+  }
+  button:disabled {
+    cursor: default;
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-gold);
+    outline-offset: 2px;
+  }
+}
+
+@layer components {
+  /* 平台大厅：石墨底 + 顶部一束冷白光 */
+  .hall {
+    background:
+      radial-gradient(ellipse 70% 40% at 50% -6%, rgba(150, 170, 210, 0.13), transparent 70%),
+      linear-gradient(180deg, #11141a 0%, #0c0e12 60%);
+  }
+  /* 议事台：夜幕深靛 / 破晓暖灰蓝 */
+  .council-night {
+    background:
+      radial-gradient(circle at 50% 50%, rgba(96, 112, 190, 0.2), transparent 46%),
+      radial-gradient(ellipse 110% 90% at 50% 45%, #121a36 0%, #0c1226 55%, #070a16 100%);
+  }
+  .council-day {
+    background:
+      radial-gradient(ellipse 60% 40% at 50% 0%, rgba(232, 178, 140, 0.16), transparent 70%),
+      radial-gradient(circle at 50% 50%, rgba(170, 190, 220, 0.12), transparent 48%),
+      radial-gradient(ellipse 110% 90% at 50% 45%, #2a3242 0%, #1d2330 55%, #131720 100%);
+  }
+  .glass {
+    background: linear-gradient(180deg, rgba(34, 39, 50, 0.88), rgba(20, 23, 30, 0.92));
+    backdrop-filter: blur(10px);
+    border: 1px solid rgba(214, 220, 235, 0.1);
+  }
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+@layer components {
+  /* 谁是间谍：深青色调星图场 */
+  .spy-field {
+    background:
+      radial-gradient(ellipse 70% 45% at 50% -8%, rgba(111, 224, 200, 0.12), transparent 70%),
+      radial-gradient(ellipse 110% 90% at 50% 40%, #10211f 0%, #0c1517 55%, #080d0f 100%);
+  }
+  /* 你画我猜：暖色画纸（画布透明，橡皮擦擦回此底色） */
+  .draw-paper {
+    background-color: #f7f2e7;
+    background-image:
+      radial-gradient(rgba(38, 42, 51, 0.07) 1px, transparent 1px),
+      linear-gradient(180deg, rgba(255, 255, 255, 0.35), rgba(232, 222, 200, 0.25));
+    background-size: 18px 18px, 100% 100%;
+  }
+}

@@ -1,0 +1,426 @@
+/**
+ * 「同游」权威 WebSocket 控制面客户端（与 React 无关，便于单测）。
+ *
+ * - 同源 /ws 连接（支持 ?ws= 覆盖），断线按 500ms → 1s → 2s → 4s → 8s 指数退避重连；
+ * - 连上后若 sessionStorage 存有凭证，自动 reconnect_room 恢复完整权威快照；
+ * - 收到 session_replaced / 4001 关闭时停止重连；恢复凭证失效（ROOM_NOT_FOUND / RECONNECT_TOKEN_MISMATCH）时清理凭证回大厅；
+ * - 每条命令生成唯一 commandId，追踪 inFlightCommandId 与 command_ack / command_error 回执；
+ * - 所有入站帧用 @online/shared 的 platformServerEventSchema 校验；
+ * - ping/pong 估算服务端时钟偏移。
+ */
+import {
+  platformServerEventSchema,
+  type ClientEvent,
+  type GenericRoomSnapshot,
+  type MediaPolicy,
+  type PlatformServerEvent,
+} from '@online/shared';
+import { createCommandId } from '../lib/command-id';
+import {
+  clearSession,
+  loadSession,
+  saveSession,
+  type KeyValueStorage,
+  type StoredSession,
+} from './credentials';
+import { presentServerError } from './server-text';
+
+export type WsStatus = 'connecting' | 'open' | 'reconnecting' | 'replaced';
+
+export type PluginEvent = Extract<PlatformServerEvent, { event: 'plugin_event' }>;
+
+export interface ClientNotice {
+  readonly id: number;
+  readonly tone: 'info' | 'error';
+  readonly text: string;
+}
+
+export interface PlatformState {
+  readonly status: WsStatus;
+  readonly session: StoredSession | null;
+  readonly snapshot: GenericRoomSnapshot | null;
+  readonly voicePolicy: MediaPolicy | null;
+  readonly clockOffsetMs: number;
+  readonly inFlightCommandId: string | null;
+  /** 正在进行的建房 / 加入 / 恢复请求（大厅据此显示等待态）。 */
+  readonly entryPending: 'create' | 'join' | 'reconnect' | null;
+  readonly notice: ClientNotice | null;
+}
+
+type CommandBody = ClientEvent extends infer E
+  ? E extends { commandId: string }
+    ? Omit<E, 'commandId'>
+    : never
+  : never;
+
+export const RECONNECT_BACKOFF_MS = [500, 1_000, 2_000, 4_000, 8_000] as const;
+const PING_INTERVAL_MS = 10_000;
+const SESSION_REPLACED_CLOSE_CODE = 4001;
+
+export interface WebSocketLike {
+  readyState: number;
+  onopen: ((ev: unknown) => void) | null;
+  onclose: ((ev: { code: number }) => void) | null;
+  onmessage: ((ev: { data: unknown }) => void) | null;
+  onerror: ((ev: unknown) => void) | null;
+  send(data: string): void;
+  close(code?: number, reason?: string): void;
+}
+
+export interface PlatformClientOptions {
+  readonly url: string;
+  readonly storage: KeyValueStorage;
+  readonly createSocket?: (url: string) => WebSocketLike;
+  readonly now?: () => number;
+}
+
+const OPEN = 1;
+
+export function resolveWsUrl(loc: Pick<Location, 'protocol' | 'host' | 'search'>): string {
+  const override = new URLSearchParams(loc.search).get('ws');
+  if (override) return override;
+  const proto = loc.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${proto}//${loc.host}/ws`;
+}
+
+function latestPolicy(a: MediaPolicy | null, b: MediaPolicy | null): MediaPolicy | null {
+  if (!a) return b;
+  if (!b) return a;
+  return b.updatedAt >= a.updatedAt ? b : a;
+}
+
+export class PlatformClient {
+  private state: PlatformState;
+  private readonly listeners = new Set<() => void>();
+  private readonly pluginListeners = new Set<(e: PluginEvent) => void>();
+  private socket: WebSocketLike | null = null;
+  private attempt = 0;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private pingTimer: ReturnType<typeof setInterval> | null = null;
+  private stopped = false;
+  private noticeSeq = 0;
+  private reconnectCommandId: string | null = null;
+  private entryCommandId: string | null = null;
+  private pendingNickname = '';
+  private bestRttMs = Number.POSITIVE_INFINITY;
+  private readonly createSocket: (url: string) => WebSocketLike;
+  private readonly now: () => number;
+
+  constructor(private readonly options: PlatformClientOptions) {
+    this.createSocket =
+      options.createSocket ?? ((url) => new WebSocket(url) as unknown as WebSocketLike);
+    this.now = options.now ?? (() => Date.now());
+    this.state = {
+      status: 'connecting',
+      session: loadSession(options.storage),
+      snapshot: null,
+      voicePolicy: null,
+      clockOffsetMs: 0,
+      inFlightCommandId: null,
+      entryPending: null,
+      notice: null,
+    };
+  }
+
+  // ------------------------------------------------------------ 订阅
+
+  getState = (): PlatformState => this.state;
+
+  subscribe = (fn: () => void): (() => void) => {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  };
+
+  onPluginEvent(fn: (e: PluginEvent) => void): () => void {
+    this.pluginListeners.add(fn);
+    return () => this.pluginListeners.delete(fn);
+  }
+
+  private set(patch: Partial<PlatformState>): void {
+    this.state = { ...this.state, ...patch };
+    for (const fn of this.listeners) fn();
+  }
+
+  private notify(text: string, tone: 'info' | 'error' = 'info'): void {
+    this.noticeSeq += 1;
+    this.set({ notice: { id: this.noticeSeq, tone, text } });
+  }
+
+  // ------------------------------------------------------------ 连接生命周期
+
+  start(): void {
+    this.stopped = false;
+    this.open();
+  }
+
+  stop(): void {
+    this.stopped = true;
+    this.clearTimers();
+    const s = this.socket;
+    this.socket = null;
+    if (s) {
+      s.onclose = null;
+      s.onmessage = null;
+      s.onerror = null;
+      s.onopen = null;
+      s.close();
+    }
+  }
+
+  private clearTimers(): void {
+    if (this.reconnectTimer !== null) clearTimeout(this.reconnectTimer);
+    if (this.pingTimer !== null) clearInterval(this.pingTimer);
+    this.reconnectTimer = null;
+    this.pingTimer = null;
+  }
+
+  private open(): void {
+    if (this.stopped) return;
+    let ws: WebSocketLike;
+    try {
+      ws = this.createSocket(this.options.url);
+    } catch {
+      this.scheduleReconnect();
+      return;
+    }
+    this.socket = ws;
+    ws.onopen = () => this.handleOpen(ws);
+    ws.onmessage = (ev) => this.handleRaw(ev.data);
+    ws.onerror = () => {
+      /* 错误随后一定伴随 close，由 onclose 统一处理 */
+    };
+    ws.onclose = (ev) => this.handleClose(ws, ev.code);
+  }
+
+  private handleOpen(ws: WebSocketLike): void {
+    if (ws !== this.socket) return;
+    this.attempt = 0;
+    this.set({ status: 'open' });
+    this.sendPing();
+    this.pingTimer = setInterval(() => this.sendPing(), PING_INTERVAL_MS);
+    const session = this.state.session;
+    if (session) {
+      const commandId = createCommandId();
+      this.reconnectCommandId = commandId;
+      this.set({ entryPending: 'reconnect' });
+      this.rawSend({
+        event: 'reconnect_room',
+        commandId,
+        roomCode: session.roomCode,
+        playerId: session.playerId,
+        recoveryToken: session.recoveryToken,
+      });
+    }
+  }
+
+  private handleClose(ws: WebSocketLike, code: number): void {
+    if (ws !== this.socket) return;
+    this.socket = null;
+    this.clearTimers();
+    this.entryCommandId = null;
+    this.reconnectCommandId = null;
+    this.set({ inFlightCommandId: null, entryPending: null });
+    if (code === SESSION_REPLACED_CLOSE_CODE || this.state.status === 'replaced') {
+      this.set({ status: 'replaced' });
+      return;
+    }
+    this.scheduleReconnect();
+  }
+
+  private scheduleReconnect(): void {
+    if (this.stopped) return;
+    const delay =
+      RECONNECT_BACKOFF_MS[Math.min(this.attempt, RECONNECT_BACKOFF_MS.length - 1)] ?? 8_000;
+    this.attempt += 1;
+    this.set({ status: 'reconnecting' });
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      this.open();
+    }, delay);
+  }
+
+  /** 被另一处连接顶替后，用户主动选择在本标签页重新接管。 */
+  retakeSession(): void {
+    if (this.state.status !== 'replaced') return;
+    this.attempt = 0;
+    this.set({ status: 'connecting' });
+    this.open();
+  }
+
+  private rawSend(msg: ClientEvent): boolean {
+    const ws = this.socket;
+    if (!ws || ws.readyState !== OPEN) return false;
+    ws.send(JSON.stringify(msg));
+    return true;
+  }
+
+  private sendPing(): void {
+    this.rawSend({ event: 'ping', clientTime: this.now() });
+  }
+
+  // ------------------------------------------------------------ 入站
+
+  private handleRaw(data: unknown): void {
+    if (typeof data !== 'string') return;
+    let json: unknown;
+    try {
+      json = JSON.parse(data);
+    } catch {
+      return;
+    }
+    const parsed = platformServerEventSchema.safeParse(json);
+    if (!parsed.success) return;
+    this.handleEvent(parsed.data);
+  }
+
+  handleEvent(msg: PlatformServerEvent): void {
+    switch (msg.event) {
+      case 'room_joined': {
+        const session: StoredSession = {
+          roomCode: msg.roomCode,
+          playerId: msg.playerId,
+          recoveryToken: msg.recoveryToken,
+          nickname:
+            msg.snapshot.room.members.find((m) => m.playerId === msg.playerId)?.nickname ??
+            this.pendingNickname,
+        };
+        saveSession(this.options.storage, session);
+        if (msg.commandId === this.entryCommandId) this.entryCommandId = null;
+        if (msg.commandId === this.reconnectCommandId) this.reconnectCommandId = null;
+        this.set({
+          session,
+          snapshot: msg.snapshot as GenericRoomSnapshot,
+          voicePolicy: latestPolicy(null, msg.snapshot.room.voicePolicy),
+          entryPending: null,
+          inFlightCommandId:
+            this.state.inFlightCommandId === msg.commandId ? null : this.state.inFlightCommandId,
+        });
+        return;
+      }
+      case 'room_snapshot': {
+        const cur = this.state.snapshot;
+        const next = msg.snapshot as GenericRoomSnapshot;
+        if (!this.state.session) return;
+        if (next.room.roomCode !== this.state.session.roomCode) return;
+        if (cur && cur.room.roomCode === next.room.roomCode && next.stateVersion < cur.stateVersion) return;
+        this.set({
+          snapshot: next,
+          voicePolicy: latestPolicy(this.state.voicePolicy, next.room.voicePolicy),
+        });
+        return;
+      }
+      case 'voice_policy_updated': {
+        const { event: _e, roomCode: _r, ...policy } = msg;
+        this.set({ voicePolicy: latestPolicy(this.state.voicePolicy, policy) });
+        return;
+      }
+      case 'command_ack': {
+        if (this.state.inFlightCommandId === msg.commandId) this.set({ inFlightCommandId: null });
+        return;
+      }
+      case 'command_error': {
+        const text = presentServerError(msg.code, msg.messageZh);
+        const isReconnect = msg.commandId !== undefined && msg.commandId === this.reconnectCommandId;
+        const isEntry = msg.commandId !== undefined && msg.commandId === this.entryCommandId;
+        if (isReconnect) {
+          this.reconnectCommandId = null;
+          if (msg.code === 'ROOM_NOT_FOUND' || msg.code === 'RECONNECT_TOKEN_MISMATCH' || msg.code === 'UNAUTHORIZED') {
+            clearSession(this.options.storage);
+            this.set({ session: null, snapshot: null, voicePolicy: null, entryPending: null });
+            this.notify('原房间已失效，已返回大厅', 'error');
+            return;
+          }
+          this.set({ entryPending: null });
+        }
+        if (isEntry) {
+          this.entryCommandId = null;
+          this.set({ entryPending: null });
+        }
+        if (msg.commandId !== undefined && this.state.inFlightCommandId === msg.commandId) {
+          this.set({ inFlightCommandId: null });
+        }
+        this.notify(text, 'error');
+        return;
+      }
+      case 'plugin_event': {
+        for (const fn of this.pluginListeners) fn(msg);
+        return;
+      }
+      case 'session_replaced': {
+        this.set({ status: 'replaced' });
+        this.notify('账号已在另一处恢复连接', 'error');
+        return;
+      }
+      case 'left_room': {
+        clearSession(this.options.storage);
+        this.set({ session: null, snapshot: null, voicePolicy: null, inFlightCommandId: null });
+        return;
+      }
+      case 'pong': {
+        const t = this.now();
+        const rtt = t - msg.clientTime;
+        if (rtt < 0) return;
+        // 取往返最短的一次样本作为偏移估计（排队延迟最小，最接近真实单程对称）
+        if (rtt <= this.bestRttMs * 1.5 || this.state.clockOffsetMs === 0) {
+          this.bestRttMs = Math.min(this.bestRttMs, rtt);
+          const offset = Math.round(msg.serverTime - (msg.clientTime + rtt / 2));
+          this.set({ clockOffsetMs: offset });
+        }
+        return;
+      }
+      case 'knowledge_update':
+      case 'public_phase_changed':
+        // 两者之后服务端都会推送对应的个人快照；界面只以快照为准
+        return;
+    }
+  }
+
+  // ------------------------------------------------------------ 出站
+
+  /** 发送带幂等 commandId 的命令；连接未就绪时返回 null 并提示。 */
+  send(body: CommandBody): string | null {
+    const commandId = createCommandId();
+    const ok = this.rawSend({ ...body, commandId } as ClientEvent);
+    if (!ok) {
+      this.notify('与服务器的连接尚未就绪，请稍候再试', 'error');
+      return null;
+    }
+    this.set({ inFlightCommandId: commandId });
+    return commandId;
+  }
+
+  createRoom(gameId: string, nickname: string): void {
+    this.pendingNickname = nickname;
+    const id = this.send({ event: 'create_room', gameId, nickname });
+    if (id) {
+      this.entryCommandId = id;
+      this.set({ entryPending: 'create' });
+    }
+  }
+
+  joinRoom(roomCode: string, nickname: string): void {
+    this.pendingNickname = nickname;
+    const id = this.send({ event: 'join_room', roomCode, nickname });
+    if (id) {
+      this.entryCommandId = id;
+      this.set({ entryPending: 'join' });
+    }
+  }
+
+  leaveRoom(): void {
+    const sent = this.send({ event: 'leave_room' });
+    if (!sent) {
+      // 离线时也允许回到大厅：本地凭证作废，服务端成员随断线宽限回收
+      clearSession(this.options.storage);
+      this.set({ session: null, snapshot: null, voicePolicy: null });
+    }
+  }
+
+  gameCommand(action: string, payload: Record<string, unknown>): string | null {
+    return this.send({ event: 'game_command', action, payload });
+  }
+
+  dismissNotice(id: number): void {
+    if (this.state.notice?.id === id) this.set({ notice: null });
+  }
+}
