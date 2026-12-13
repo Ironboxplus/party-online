@@ -114,3 +114,34 @@
     background-size: 18px 18px, 100% 100%;
   }
 }
+
+/* 实时监控台：链路流动虚线与说话波纹（尊重减少动态偏好） */
+@keyframes link-flow {
+  to {
+    stroke-dashoffset: -24;
+  }
+}
+@keyframes speak-ripple {
+  0% {
+    transform: scale(1);
+    opacity: 0.7;
+  }
+  100% {
+    transform: scale(1.55);
+    opacity: 0;
+  }
+}
+.link-flow {
+  animation: link-flow 1.1s linear infinite;
+}
+.speak-ripple {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: speak-ripple 1.3s ease-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .link-flow,
+  .speak-ripple {
+    animation: none;
+  }
+}

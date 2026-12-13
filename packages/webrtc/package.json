@@ -33,6 +33,10 @@
     "./media-profiles": {
       "types": "./dist/media-profiles.d.ts",
       "import": "./dist/media-profiles.js"
+    },
+    "./observability-presentation": {
+      "types": "./dist/observability-presentation.d.ts",
+      "import": "./dist/observability-presentation.js"
     }
   },
   "scripts": {

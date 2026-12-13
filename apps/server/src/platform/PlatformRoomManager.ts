@@ -26,9 +26,13 @@ import {
   type PlatformServerEvent,
   type PublicMemberView,
   type PublicRoomMeta,
+  type WebrtcDashboardMember,
 } from '@online/shared';
 import { resolveTimingConfig, type ServerTimingConfig } from '../config.js';
-import type { LiveKitVoiceService } from '../voice/LiveKitVoiceService.js';
+import {
+  formatLiveKitRoomName,
+  type LiveKitVoiceService,
+} from '../voice/LiveKitVoiceService.js';
 import type {
   GamePlugin,
   GamePluginCommand,
@@ -88,6 +92,18 @@ export interface PlatformRoomManagerOptions {
   readonly voiceService?: LiveKitVoiceService;
   /** 单进程允许同时存在的最大房间数（默认 500），超限返回 SERVER_BUSY。 */
   readonly maxRooms?: number;
+}
+
+export interface DashboardRoomSummary {
+  readonly roomCode: string;
+  readonly gameId: string;
+  readonly gameNameZh: string;
+  readonly phase: string;
+  readonly memberCount: number;
+  readonly connectedMemberCount: number;
+  readonly mediaPolicy: MediaPolicy;
+  readonly livekitRoomName: string;
+  readonly members: WebrtcDashboardMember[];
 }
 
 export type VoiceCredentialVerificationResult =
@@ -335,6 +351,39 @@ export class PlatformRoomManager {
 
   getRoomCount(): number {
     return this.rooms.size;
+  }
+
+  /**
+   * 仅供 WebRTC 监控大盘读取的公共房间与成员摘要。
+   * 严格剥离 recoveryToken 与全部游戏私有状态（绝不泄露底牌/间谍地点/词库答案）。
+   */
+  getDashboardRoomSummaries(): DashboardRoomSummary[] {
+    return [...this.rooms.values()]
+      .sort((a, b) => a.createdAt - b.createdAt)
+      .map((room) => {
+        const members: WebrtcDashboardMember[] = [...room.members.values()]
+          .sort((a, b) => a.joinedAt - b.joinedAt)
+          .map((m) => ({
+            playerId: m.playerId,
+            nickname: m.nickname,
+            isConnected: m.isConnected,
+            isHost: m.isHost,
+            voiceMutedByUser: m.voiceMutedByUser,
+            colorIndex: m.colorIndex,
+          }));
+        const connectedMemberCount = members.filter((m) => m.isConnected).length;
+        return {
+          roomCode: room.roomCode,
+          gameId: room.gameId,
+          gameNameZh: room.plugin.meta.name,
+          phase: room.session.getPhase(),
+          memberCount: members.length,
+          connectedMemberCount,
+          mediaPolicy: { ...room.mediaPolicy },
+          livekitRoomName: formatLiveKitRoomName(room.roomCode),
+          members,
+        };
+      });
   }
 
   /**

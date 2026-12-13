@@ -16,7 +16,7 @@ import { cn } from '../lib/utils';
 import { fetchGameCatalog } from '../net/api';
 import type { WsStatus } from '../net/platform-client';
 import { DrawArt, SpyArt, WerewolfArt } from './GameArt';
-import { Brand, WsStatusBadge } from './PlatformHeader';
+import { Brand, WebrtcMonitorLink, WsStatusBadge } from './PlatformHeader';
 import { useToast } from './Toast';
 
 interface TileStyle {
@@ -42,6 +42,8 @@ export interface LobbyViewProps {
   readonly pending: 'create' | 'join' | 'reconnect' | null;
   readonly onCreate: (gameId: PlayableGameId) => void;
   readonly onJoin: (roomCode: string) => void;
+  /** 打开 /webrtc 全局实时监控。 */
+  readonly onOpenWebrtc: () => void;
 }
 
 export function LobbyView(props: LobbyViewProps) {
@@ -83,6 +85,7 @@ export function LobbyView(props: LobbyViewProps) {
           <Brand />
           <span className="hidden text-[13px] text-ivory-200/55 sm:inline">好友联机游玩平台</span>
           <div className="flex-1" />
+          <WebrtcMonitorLink onOpen={props.onOpenWebrtc} />
           <WsStatusBadge status={props.wsStatus} />
         </div>
 

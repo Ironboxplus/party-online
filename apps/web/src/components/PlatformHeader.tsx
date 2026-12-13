@@ -1,7 +1,9 @@
-// 统一平台顶栏：标识「同游」、当前游戏、房间码一键复制、邀请链接复制、控制面连接状态与离开房间。
+// 统一平台顶栏：标识「同游」、当前游戏、房间码一键复制、邀请链接复制、实时连接监控入口、控制面连接状态与离开房间。
 import * as Dialog from '@radix-ui/react-dialog';
-import { Copy, Link2, LogOut, Wifi, WifiOff } from 'lucide-react';
+import { Activity, Copy, Link2, LogOut, Wifi, WifiOff } from 'lucide-react';
 import { useState } from 'react';
+import { WEBRTC_PATH } from '../lib/app-route';
+import { copyText } from '../lib/clipboard';
 import { cn } from '../lib/utils';
 import type { WsStatus } from '../net/platform-client';
 import { useToast } from './Toast';
@@ -51,25 +53,32 @@ export interface PlatformHeaderProps {
   readonly wsStatus: WsStatus;
   readonly roundActive: boolean;
   readonly onLeave: () => void;
+  /** 打开 /webrtc 全局实时监控（本页内切换，语音与对局不中断）。 */
+  readonly onOpenWebrtc: () => void;
 }
 
-function copyText(text: string): Promise<void> {
-  if (navigator.clipboard?.writeText) return navigator.clipboard.writeText(text);
-  return new Promise((resolve, reject) => {
-    const ta = document.createElement('textarea');
-    ta.value = text;
-    ta.style.position = 'fixed';
-    ta.style.opacity = '0';
-    document.body.appendChild(ta);
-    ta.select();
-    const ok = document.execCommand('copy');
-    ta.remove();
-    if (ok) resolve();
-    else reject(new Error('copy'));
-  });
+/** 顶栏 / 大厅右上角的紧凑监控入口：真实链接（可新标签打开），站内点击走 history 导航。 */
+export function WebrtcMonitorLink({ onOpen }: { onOpen: () => void }) {
+  return (
+    <a
+      href={WEBRTC_PATH}
+      data-testid="open-webrtc-dashboard-link"
+      aria-label="打开实时连接监控"
+      title="实时连接监控"
+      onClick={(e) => {
+        if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+        e.preventDefault();
+        onOpen();
+      }}
+      className="flex h-9 shrink-0 items-center gap-1.5 rounded-lg px-2 text-[12px] font-semibold text-[#7cc4e0] ring-1 ring-[#2f9cc8]/40 transition hover:bg-[#2f9cc8]/10 hover:text-ivory-50"
+    >
+      <Activity className="size-4" />
+      <span className="hidden md:inline">连接监控</span>
+    </a>
+  );
 }
 
-export function PlatformHeader({ roomCode, gameName, wsStatus, roundActive, onLeave }: PlatformHeaderProps) {
+export function PlatformHeader({ roomCode, gameName, wsStatus, roundActive, onLeave, onOpenWebrtc }: PlatformHeaderProps) {
   const say = useToast();
   const [confirmOpen, setConfirmOpen] = useState(false);
   const invite = `${window.location.origin}${window.location.pathname}?room=${roomCode}`;
@@ -105,6 +114,7 @@ export function PlatformHeader({ roomCode, gameName, wsStatus, roundActive, onLe
       >
         <Link2 className="size-4" />
       </button>
+      <WebrtcMonitorLink onOpen={onOpenWebrtc} />
       <WsStatusBadge status={wsStatus} compact />
       <button
         type="button"

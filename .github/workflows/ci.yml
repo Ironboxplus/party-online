@@ -108,7 +108,7 @@ jobs:
           done
           curl -fsS http://127.0.0.1:7880/ > /dev/null || { echo "LiveKit server failed to start"; cat /tmp/livekit.log || true; exit 1; }
 
-          pnpm --filter @online/server exec vitest run tests/livekit-voice.test.ts
+          pnpm --filter @online/server exec vitest run tests/livekit-voice.test.ts tests/webrtc-dashboard.test.ts
 
   e2e-three-browsers-all-games:
     name: E2E Three Browsers + LiveKit Audio (All 3 Games)

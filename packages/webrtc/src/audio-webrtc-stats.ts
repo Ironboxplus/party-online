@@ -150,6 +150,8 @@ export type AudioWebrtcStatsSnapshot = {
   readonly transportPath: TransportPath;
   readonly localCandidateType: string | null;
   readonly remoteCandidateType: string | null;
+  readonly localProtocol: string | null;
+  readonly remoteProtocol: string | null;
   /** ms，来自 candidate-pair.currentRoundTripTime（或双工音频 remote-inbound-rtp.roundTripTime）。 */
   readonly roundTripTimeMs: number | null;
   /** bps，来自 candidate-pair.availableOutgoingBitrate（参考值，合法缺失时为 null）。 */
@@ -185,6 +187,16 @@ export function extractAudioWebrtcStatsSnapshot(
   const selected = findSelectedCandidatePair(report);
   const localCandidateType = selected?.local?.candidateType ?? null;
   const remoteCandidateType = selected?.remote?.candidateType ?? null;
+  const localProtocol =
+    typeof selected?.local?.protocol === 'string' &&
+    selected.local.protocol.trim().length > 0
+      ? selected.local.protocol.trim().toLowerCase()
+      : null;
+  const remoteProtocol =
+    typeof selected?.remote?.protocol === 'string' &&
+    selected.remote.protocol.trim().length > 0
+      ? selected.remote.protocol.trim().toLowerCase()
+      : null;
   const pairStat = selected?.pair ?? null;
 
   const inboundAudio = findAudioReport(report, 'inbound-rtp', selector);
@@ -205,6 +217,8 @@ export function extractAudioWebrtcStatsSnapshot(
     transportPath: classifyTransportPath(localCandidateType, remoteCandidateType),
     localCandidateType,
     remoteCandidateType,
+    localProtocol,
+    remoteProtocol,
     roundTripTimeMs,
     availableOutgoingBitrateBps: readNumber(pairStat, 'availableOutgoingBitrate'),
     audioBytesReceived: readNumber(inboundAudio, 'bytesReceived'),
@@ -383,6 +397,8 @@ export type AudioWebrtcRawStatsSample = {
   readonly elderSummary: ElderConnectionKind;
   readonly localCandidateType: string | null;
   readonly remoteCandidateType: string | null;
+  readonly localProtocol: string | null;
+  readonly remoteProtocol: string | null;
   readonly roundTripTime: WebrtcMetric;
   readonly availableOutgoingBitrate: WebrtcMetric;
   readonly audioReceiveBitrate: WebrtcMetric;
@@ -408,6 +424,8 @@ export function toAudioRawStatsSample(
     elderSummary: summarizeTransportPathForElder(snapshot.transportPath),
     localCandidateType: snapshot.localCandidateType,
     remoteCandidateType: snapshot.remoteCandidateType,
+    localProtocol: snapshot.localProtocol,
+    remoteProtocol: snapshot.remoteProtocol,
     roundTripTime: metric(snapshot.roundTripTimeMs, 'ms', snapshot.sampleAt),
     availableOutgoingBitrate: metric(
       snapshot.availableOutgoingBitrateBps,

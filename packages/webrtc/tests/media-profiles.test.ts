@@ -47,6 +47,8 @@ function makeRawSample(
     elderSummary: '直连',
     localCandidateType: 'host',
     remoteCandidateType: 'srflx',
+    localProtocol: 'udp',
+    remoteProtocol: 'udp',
     roundTripTime: metric(overrides.rttMs ?? 35, 'ms', at),
     availableOutgoingBitrate: metric(500_000, 'bps', at),
     audioReceiveBitrate: metric(32_000, 'bps', at),

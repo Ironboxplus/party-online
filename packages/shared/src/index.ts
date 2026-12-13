@@ -6,3 +6,4 @@ export * from './werewolf.js';
 export * from './spyfall.js';
 export * from './draw-guess.js';
 export * from './protocol.js';
+export * from './webrtc-dashboard.js';

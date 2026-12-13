@@ -7,6 +7,7 @@
  * - 本轮不再出现的流连同其序列一起丢弃；
  * - 聚合健康度取最差一路：丢包率 / 补偿比例 / 抖动 / 往返延迟取各路有效值的最大值，判读取 degraded > healthy > unknown；
  * - audioBytesReceived / packetsReceived 为活跃远端音轨累计值之和；
+ * - 每轮同时产出监控台所需的「本轮明细」：按流拆分的明细行、房间级趋势采样点与本轮新出现的 ICE 切路；
  * - 缺测恒为 null，绝不置 0。
  */
 import {
@@ -14,27 +15,38 @@ import {
   assessAudioLinkHealth,
   createWebrtcStatsSeries,
   extractAudioWebrtcStatsSnapshot,
+  reselectionMarks,
   type AudioHealthReading,
   type AudioWebrtcStatsRates,
   type AudioWebrtcStatsSnapshot,
+  type ReselectionMark,
   type RTCStatsReportLike,
   type TransportPath,
   type WebrtcStatsSeries,
+  type WebrtcStatsSeriesEvent,
 } from '@online/webrtc';
 
-/** 每路保留的最近时序条数（约 30 秒），避免长局内存无限增长。 */
-export const STATS_SERIES_LIMIT = 30;
+/** 每路保留的最近时序条数（1Hz 采样约 60 秒），避免长局内存无限增长。 */
+export const STATS_SERIES_LIMIT = 60;
+
+export type StreamDirection = 'inbound' | 'outbound';
 
 /** 一份待采样的音轨统计报告。inbound = 远端音轨（订阅端），outbound = 本端麦克风（发布端）。 */
 export interface TrackStatsReport {
   /** 音轨的稳定标识（LiveKit track sid 等）。 */
   readonly trackKey: string;
-  readonly direction: 'inbound' | 'outbound';
+  readonly direction: StreamDirection;
   readonly report: RTCStatsReportLike;
+  /** 音轨所属成员的 LiveKit identity（即平台 playerId）。 */
+  readonly participantIdentity?: string;
+  /** 成员中文昵称（由房间成员表映射）。 */
+  readonly participantLabel?: string;
+  /** 成员固定身份色。 */
+  readonly participantColor?: string;
 }
 
 interface StreamSample {
-  readonly direction: TrackStatsReport['direction'];
+  readonly direction: StreamDirection;
   readonly snapshot: AudioWebrtcStatsSnapshot;
   readonly rates: AudioWebrtcStatsRates | null;
   readonly reading: AudioHealthReading;
@@ -89,13 +101,63 @@ export const EMPTY_STATS_VIEW: VoiceStatsView = {
   transportPath: 'unknown',
 };
 
+/** 监控台按流明细的一行（缺测字段恒为 null）。 */
+export interface StreamDetail {
+  readonly streamKey: string;
+  readonly direction: StreamDirection;
+  readonly participantIdentity: string | null;
+  readonly label: string;
+  readonly color: string | null;
+  readonly ssrc: number | null;
+  readonly transportPath: TransportPath;
+  readonly localCandidateType: string | null;
+  readonly remoteCandidateType: string | null;
+  readonly localProtocol: string | null;
+  readonly remoteProtocol: string | null;
+  /** 下行为接收码率、上行为发送码率。 */
+  readonly bitrateKbps: number | null;
+  readonly rttMs: number | null;
+  readonly lossPct: number | null;
+  readonly jitterMs: number | null;
+  readonly concealPct: number | null;
+  readonly jitterBufferMs: number | null;
+  readonly dtxSilent: boolean;
+  readonly reading: AudioHealthReading;
+  /** 下行为累计接收字节、上行为累计发送字节。 */
+  readonly bytesTotal: number | null;
+  /** 下行为累计收包数；发布端报告不提供发包计数时为 null。 */
+  readonly packetsTotal: number | null;
+}
+
+/** 房间级趋势图的一次采样（与 VoiceStatsView 的聚合口径一致；码率为同方向各流之和）。 */
+export interface DashboardHistoryRow {
+  readonly rttMs: number | null;
+  readonly lossPct: number | null;
+  readonly jitterMs: number | null;
+  readonly concealPct: number | null;
+  readonly receiveKbps: number | null;
+  readonly sendKbps: number | null;
+}
+
+/** 一轮采样为监控台产出的全部增量。 */
+export interface DashboardRound {
+  readonly at: number;
+  readonly row: DashboardHistoryRow;
+  readonly streams: readonly StreamDetail[];
+  /** 选路代表序列：优先订阅端（接收链路）已判明路径的流，其次发布端；无流时为 null。 */
+  readonly primarySeries: WebrtcStatsSeries | null;
+  /** 本轮新出现的 ICE 候选对重选（同一连接上多条流共用候选对，已按切换前后候选对去重）。 */
+  readonly reselections: readonly ReselectionMark[];
+}
+
 export interface VoiceStatsStep {
   readonly state: VoiceStatsState;
   readonly view: VoiceStatsView;
+  readonly round: DashboardRound;
 }
 
 /** 报告中某方向全部音频 RTP 流的 SSRC（缺 ssrc 字段的流以 null 表示，整份报告视为一路）。 */
-function audioSsrcsOf(report: RTCStatsReportLike, direction: TrackStatsReport['direction']): (number | null)[] {
+function audioSsrcsOf(report: RTCStatsReportLike, direction: StreamDirection): (number | null)[] {
   const type = direction === 'inbound' ? 'inbound-rtp' : 'outbound-rtp';
   const out: (number | null)[] = [];
   for (const stat of report.values()) {
@@ -120,6 +182,9 @@ function sumOf(values: readonly (number | null)[]): number | null {
   return total;
 }
 
+const toPct = (ratio: number | null): number | null => (ratio === null ? null : ratio * 100);
+const toKbps = (bps: number | null): number | null => (bps === null ? null : bps / 1_000);
+
 function aggregate(samples: readonly StreamSample[], sampleCount: number): VoiceStatsView {
   if (samples.length === 0) return { ...EMPTY_STATS_VIEW, sampleCount };
   const inbound = samples.filter((s) => s.direction === 'inbound');
@@ -141,9 +206,9 @@ function aggregate(samples: readonly StreamSample[], sampleCount: number): Voice
     streamCount: samples.length,
     meters: {
       rttMs,
-      lossPct: packetLossRate === null ? null : packetLossRate * 100,
+      lossPct: toPct(packetLossRate),
       jitterMs,
-      concealPct: concealmentRatio === null ? null : concealmentRatio * 100,
+      concealPct: toPct(concealmentRatio),
     },
     latest: {
       roundTripTimeMs: rttMs,
@@ -159,25 +224,109 @@ function aggregate(samples: readonly StreamSample[], sampleCount: number): Voice
   };
 }
 
+function historyRowOf(view: VoiceStatsView, samples: readonly StreamSample[]): DashboardHistoryRow {
+  return {
+    ...view.meters,
+    receiveKbps: toKbps(sumOf(samples.filter((s) => s.direction === 'inbound').map((s) => s.rates?.audioReceiveBitrateBps ?? null))),
+    sendKbps: toKbps(sumOf(samples.filter((s) => s.direction === 'outbound').map((s) => s.rates?.audioSendBitrateBps ?? null))),
+  };
+}
+
+function streamDetailOf(
+  streamKey: string,
+  input: TrackStatsReport,
+  ssrc: number | null,
+  sample: StreamSample,
+): StreamDetail {
+  const { snapshot, rates, direction } = sample;
+  const inbound = direction === 'inbound';
+  return {
+    streamKey,
+    direction,
+    participantIdentity: input.participantIdentity ?? null,
+    label: input.participantLabel ?? (inbound ? '未识别成员' : '我的麦克风'),
+    color: input.participantColor ?? null,
+    ssrc,
+    transportPath: snapshot.transportPath,
+    localCandidateType: snapshot.localCandidateType,
+    remoteCandidateType: snapshot.remoteCandidateType,
+    localProtocol: snapshot.localProtocol,
+    remoteProtocol: snapshot.remoteProtocol,
+    bitrateKbps: toKbps(inbound ? (rates?.audioReceiveBitrateBps ?? null) : (rates?.audioSendBitrateBps ?? null)),
+    rttMs: snapshot.roundTripTimeMs,
+    lossPct: inbound ? toPct(rates?.packetLossRate ?? null) : null,
+    jitterMs: inbound ? snapshot.jitterMs : null,
+    concealPct: inbound ? toPct(rates?.concealmentRatio ?? null) : null,
+    jitterBufferMs: inbound ? (rates?.jitterBufferDelayMsPerSample ?? null) : null,
+    dtxSilent: rates?.dtxSilentInterval ?? false,
+    reading: sample.reading,
+    bytesTotal: inbound ? snapshot.audioBytesReceived : snapshot.audioBytesSent,
+    packetsTotal: inbound ? snapshot.packetsReceived : null,
+  };
+}
+
+type IceReselectedEntry = Extract<WebrtcStatsSeriesEvent, { kind: 'ice-reselected' }>;
+
+/** 本轮刚追加的候选对重选（序列末尾为「重选事件 + 本轮样本」）。 */
+function freshReselection(series: WebrtcStatsSeries, sampleAt: number): IceReselectedEntry | null {
+  const event = series.entries[series.entries.length - 2];
+  return event && event.kind === 'ice-reselected' && event.at === sampleAt ? event : null;
+}
+
 /**
  * 推进一轮采样：每份报告按 SSRC 拆成独立流，分别追加到各自的序列并与该流上一条样本差分。
  */
 export function stepVoiceStats(state: VoiceStatsState, reports: readonly TrackStatsReport[], sampleAt: number): VoiceStatsStep {
   const streams = new Map<string, WebrtcStatsSeries>();
   const samples: StreamSample[] = [];
-  for (const { trackKey, direction, report } of reports) {
+  const details: StreamDetail[] = [];
+  const reselections = new Map<string, ReselectionMark>();
+  const ordered: { direction: StreamDirection; series: WebrtcStatsSeries; known: boolean }[] = [];
+
+  for (const input of reports) {
+    const { trackKey, direction, report } = input;
     for (const ssrc of audioSsrcsOf(report, direction)) {
       const key = `${direction}:${trackKey}:${ssrc ?? '-'}`;
       if (streams.has(key)) continue;
       const snapshot = extractAudioWebrtcStatsSnapshot(report, sampleAt, ssrc === null ? undefined : { ssrc });
       const appended = appendWebrtcStatsSnapshot(state.streams.get(key) ?? createWebrtcStatsSeries(key), snapshot);
-      const entries = appended.entries.slice(-STATS_SERIES_LIMIT);
-      streams.set(key, { sessionKey: key, entries });
-      const last = entries[entries.length - 1];
+      const series: WebrtcStatsSeries = { sessionKey: key, entries: appended.entries.slice(-STATS_SERIES_LIMIT) };
+      streams.set(key, series);
+      const last = series.entries[series.entries.length - 1];
       const rates = last && last.kind === 'sample' ? last.rates : null;
-      samples.push({ direction, snapshot, rates, reading: assessAudioLinkHealth(snapshot, rates) });
+      const sample: StreamSample = { direction, snapshot, rates, reading: assessAudioLinkHealth(snapshot, rates) };
+      samples.push(sample);
+      details.push(streamDetailOf(key, input, ssrc, sample));
+
+      ordered.push({ direction, series, known: snapshot.transportPath !== 'unknown' });
+
+      const fresh = freshReselection(appended, sampleAt);
+      if (fresh) {
+        const dedupe = `${fresh.previousPairId ?? '-'}>${fresh.nextPairId ?? '-'}`;
+        const mark = reselectionMarks({ sessionKey: key, entries: [fresh] })[0];
+        if (mark && !reselections.has(dedupe)) reselections.set(dedupe, mark);
+      }
     }
   }
+
   const sampleCount = Math.min(STATS_SERIES_LIMIT, state.sampleCount + 1);
-  return { state: { streams, sampleCount }, view: aggregate(samples, sampleCount) };
+  const view = aggregate(samples, sampleCount);
+  // 与 aggregate 的选路口径一致：订阅端已判明路径 > 发布端已判明路径 > 任一流
+  const primary =
+    ordered.find((o) => o.direction === 'inbound' && o.known) ??
+    ordered.find((o) => o.direction === 'outbound' && o.known) ??
+    ordered.find((o) => o.direction === 'inbound') ??
+    ordered[0];
+  return {
+    state: { streams, sampleCount },
+    view,
+    round: {
+      at: sampleAt,
+      row: historyRowOf(view, samples),
+      streams: details,
+      primarySeries: primary?.series ?? null,
+      reselections: [...reselections.values()],
+    },
+  };
 }
+

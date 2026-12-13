@@ -15,17 +15,22 @@
 import crypto from 'node:crypto';
 import {
   AccessToken,
+  ParticipantInfo_State,
   RoomServiceClient,
   TrackSource,
   TrackType,
   WebhookReceiver,
+  trackSourceToString,
   type WebhookEvent,
 } from 'livekit-server-sdk';
 import {
   createMediaPolicy,
   type IceServerDto,
   type MediaPolicy,
+  type SfuParticipantOverview,
   type VoiceTokenResponse,
+  type WebrtcDashboardEvent,
+  type WebrtcDashboardEventKind,
 } from '@online/shared';
 import { validateIceServers } from '@online/webrtc';
 import { issueTurnIceServer } from '@online/webrtc/turn-rest';
@@ -58,6 +63,53 @@ export interface VoicePolicyEnforcementReport {
   readonly canPublish: boolean;
   readonly policy: MediaPolicy;
   readonly results: readonly VoicePolicyParticipantResult[];
+}
+
+export interface SfuOverviewSnapshot {
+  readonly sfuReachable: boolean;
+  readonly sfuRoomsCount: number;
+  readonly sfuTotalParticipants: number;
+  readonly sfuTotalPublishedTracks: number;
+  readonly activeLiveKitRoomNames: ReadonlySet<string>;
+  readonly participantsByLiveKitRoom: ReadonlyMap<
+    string,
+    readonly SfuParticipantOverview[]
+  >;
+}
+
+export interface VoiceDashboardTelemetry {
+  readonly policyEnforcementCount: number;
+  readonly webhookBackstopCount: number;
+  readonly recentEvents: WebrtcDashboardEvent[];
+}
+
+const MAX_DASHBOARD_EVENTS = 60;
+const SFU_QUERY_TIMEOUT_MS = 3_000;
+
+async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error(`SFU query timed out after ${timeoutMs}ms`));
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== null) {
+      clearTimeout(timer);
+    }
+  }
+}
+
+function safeTrackSourceLabel(source: TrackSource): string {
+  try {
+    return trackSourceToString(source);
+  } catch {
+    return String(source);
+  }
 }
 
 interface RoomPolicyWatermark {
@@ -178,6 +230,9 @@ export class LiveKitVoiceService {
   private readonly webhookReceiver: WebhookReceiver | null;
   private readonly roomPolicyQueues = new Map<string, Promise<unknown>>();
   private readonly roomPolicyWatermarks = new Map<string, RoomPolicyWatermark>();
+  private readonly recentEvents: WebrtcDashboardEvent[] = [];
+  private policyEnforcementCount = 0;
+  private webhookBackstopCount = 0;
   private policySequence = 0;
 
   constructor(config: LiveKitVoiceConfig = {}) {
@@ -291,6 +346,14 @@ export class LiveKitVoiceService {
     const jwt = await token.toJwt();
     const iceServers = this.buildIceServers();
 
+    this.recordDashboardEvent({
+      roomCode: params.roomCode.trim().toUpperCase(),
+      kind: 'token_issued',
+      summaryZh: `已为「${params.nickname}」签发实时语音令牌（${canPublish ? '允许发言' : '夜晚禁言态'}）`,
+      canPublish,
+      affectedCount: 1,
+    });
+
     return {
       url: this.config.livekitUrl!,
       token: jwt,
@@ -376,6 +439,20 @@ export class LiveKitVoiceService {
         ),
       );
 
+      this.policyEnforcementCount += 1;
+      const normalizedRoomCode = roomCode.trim().toUpperCase();
+      const hasError = results.some((r) => r.status === 'error');
+      const updatedCount = results.filter((r) => r.status === 'updated').length;
+      this.recordDashboardEvent({
+        roomCode: normalizedRoomCode,
+        kind: hasError ? 'policy_error' : 'policy_enforced',
+        summaryZh: hasError
+          ? `房间语音策略同步部分失败（${canPublish ? '恢复开麦' : '夜晚禁言'}，成功 ${updatedCount}/${results.length}）`
+          : `已同步房间语音策略：${canPublish ? '恢复允许发言' : '服务端强制禁言'}（生效 ${updatedCount}/${results.length} 人）`,
+        canPublish,
+        affectedCount: results.length,
+      });
+
       return {
         applied: true,
         roomName,
@@ -394,6 +471,7 @@ export class LiveKitVoiceService {
     roomCode: string,
     participantId: string,
     policy: MediaPolicy,
+    options?: { readonly source?: 'webhook' | 'manual' },
   ): Promise<VoicePolicyEnforcementReport> {
     const roomName = formatLiveKitRoomName(roomCode);
     const canPublishSources = mediaPolicyToPublishSources(policy);
@@ -429,6 +507,27 @@ export class LiveKitVoiceService {
         canPublish,
         canPublishSources,
       );
+
+      const normalizedRoomCode = roomCode.trim().toUpperCase();
+      if (options?.source === 'webhook') {
+        this.webhookBackstopCount += 1;
+        this.recordDashboardEvent({
+          roomCode: normalizedRoomCode,
+          kind: result.status === 'error' ? 'policy_error' : 'webhook_backstop',
+          summaryZh: `Webhook 补齐入房语音权限（${canPublish ? '允许发言' : '夜晚禁言'}）`,
+          canPublish,
+          affectedCount: 1,
+        });
+      } else {
+        this.policyEnforcementCount += 1;
+        this.recordDashboardEvent({
+          roomCode: normalizedRoomCode,
+          kind: result.status === 'error' ? 'policy_error' : 'policy_enforced',
+          summaryZh: `单人语音权限已同步（${canPublish ? '允许发言' : '夜晚禁言'}）`,
+          canPublish,
+          affectedCount: 1,
+        });
+      }
 
       return {
         applied: true,
@@ -472,6 +571,146 @@ export class LiveKitVoiceService {
       return true;
     } catch {
       return false;
+    }
+  }
+
+  /**
+   * 获取服务端内存环形事件日志与策略执行统计（绝不含任何密钥或令牌）。
+   */
+  getDashboardTelemetry(): VoiceDashboardTelemetry {
+    return {
+      policyEnforcementCount: this.policyEnforcementCount,
+      webhookBackstopCount: this.webhookBackstopCount,
+      recentEvents: [...this.recentEvents],
+    };
+  }
+
+  /**
+   * 实时采集 LiveKit SFU 全局活跃房间、参与者与已发布音轨状态。
+   * 单次 RPC 带 3 秒超时与完整异常兜底，绝不抛异常影响游戏主服务。
+   */
+  async collectSfuOverview(): Promise<SfuOverviewSnapshot> {
+    const emptySnapshot: SfuOverviewSnapshot = {
+      sfuReachable: false,
+      sfuRoomsCount: 0,
+      sfuTotalParticipants: 0,
+      sfuTotalPublishedTracks: 0,
+      activeLiveKitRoomNames: new Set<string>(),
+      participantsByLiveKitRoom: new Map<string, readonly SfuParticipantOverview[]>(),
+    };
+
+    if (!this.roomService) {
+      return emptySnapshot;
+    }
+
+    try {
+      const rooms = await withTimeout(
+        this.roomService.listRooms(),
+        SFU_QUERY_TIMEOUT_MS,
+      );
+
+      const activeLiveKitRoomNames = new Set<string>();
+      const participantsByLiveKitRoom = new Map<
+        string,
+        readonly SfuParticipantOverview[]
+      >();
+      let sfuTotalParticipants = 0;
+      let sfuTotalPublishedTracks = 0;
+
+      const participantResults = await Promise.allSettled(
+        rooms.map(async (room) => {
+          const list = await withTimeout(
+            this.roomService!.listParticipants(room.name),
+            SFU_QUERY_TIMEOUT_MS,
+          );
+          return { roomName: room.name, participants: list };
+        }),
+      );
+
+      for (const room of rooms) {
+        activeLiveKitRoomNames.add(room.name);
+      }
+
+      for (const settled of participantResults) {
+        if (settled.status !== 'fulfilled') continue;
+        const { roomName, participants } = settled.value;
+        const mapped: SfuParticipantOverview[] = participants.map((p) => {
+          const tracks = p.tracks ?? [];
+          let activeAudioTracks = 0;
+          let mutedAudioTracks = 0;
+          for (const t of tracks) {
+            if (t.type === TrackType.AUDIO) {
+              if (t.muted) mutedAudioTracks += 1;
+              else activeAudioTracks += 1;
+            }
+          }
+          sfuTotalPublishedTracks += tracks.length;
+
+          const rawJoined = Number(p.joinedAt ?? 0);
+          const joinedAt =
+            Number.isFinite(rawJoined) && rawJoined > 0
+              ? rawJoined > 1_000_000_000_000
+                ? Math.trunc(rawJoined)
+                : Math.trunc(rawJoined * 1_000)
+              : 0;
+
+          const stateLabel =
+            ParticipantInfo_State[p.state] ?? String(p.state ?? 'UNKNOWN');
+          const isConnected =
+            p.state === ParticipantInfo_State.ACTIVE ||
+            p.state === ParticipantInfo_State.JOINED;
+
+          return {
+            identity: p.identity,
+            nickname: p.name || p.identity,
+            isConnected,
+            state: stateLabel,
+            canPublish: Boolean(p.permission?.canPublish),
+            canPublishSources: (p.permission?.canPublishSources ?? []).map(
+              safeTrackSourceLabel,
+            ),
+            trackCount: tracks.length,
+            activeAudioTracks,
+            mutedAudioTracks,
+            joinedAt,
+          };
+        });
+
+        sfuTotalParticipants += mapped.length;
+        participantsByLiveKitRoom.set(roomName, mapped);
+      }
+
+      return {
+        sfuReachable: true,
+        sfuRoomsCount: rooms.length,
+        sfuTotalParticipants,
+        sfuTotalPublishedTracks,
+        activeLiveKitRoomNames,
+        participantsByLiveKitRoom,
+      };
+    } catch {
+      return emptySnapshot;
+    }
+  }
+
+  private recordDashboardEvent(input: {
+    readonly roomCode: string;
+    readonly kind: WebrtcDashboardEventKind;
+    readonly summaryZh: string;
+    readonly canPublish: boolean;
+    readonly affectedCount: number;
+  }): void {
+    this.recentEvents.unshift({
+      id: crypto.randomUUID(),
+      at: Date.now(),
+      roomCode: input.roomCode,
+      kind: input.kind,
+      summaryZh: input.summaryZh,
+      canPublish: input.canPublish,
+      affectedCount: input.affectedCount,
+    });
+    if (this.recentEvents.length > MAX_DASHBOARD_EVENTS) {
+      this.recentEvents.length = MAX_DASHBOARD_EVENTS;
     }
   }
 

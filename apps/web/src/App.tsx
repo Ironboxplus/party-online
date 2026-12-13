@@ -1,6 +1,7 @@
 // 「同游」平台壳层：权威 WebSocket 连接 + 大厅 / 恢复中 / 房间三态；
 // 房间内由 room.gameId 选择游戏舞台，LiveKit 语音与语音胶囊在壳层统一挂载。
 // 三个游戏舞台按需懒加载：大厅首屏只含壳层、大厅与快照守卫（守卫在各自 view-model 中，不牵连舞台分包）。
+// /webrtc 全局实时监控页同样懒加载；在房内打开时房间壳层（含语音会话与游戏舞台）保持挂载，只是隐藏。
 import { findGameCatalogEntry, type PlayableGameId } from '@online/shared';
 import * as Dialog from '@radix-ui/react-dialog';
 import * as Tooltip from '@radix-ui/react-tooltip';
@@ -10,6 +11,7 @@ import { LobbyView } from './components/LobbyView';
 import { PlatformHeader } from './components/PlatformHeader';
 import { ToastProvider, useToast } from './components/Toast';
 import { VoiceDock } from './components/VoiceDock';
+import { useAppRoute, type AppRoute } from './lib/app-route';
 import { initialOf, tintOf } from './lib/player-colors';
 import { browserSessionStorage, loadNickname, saveNickname } from './net/credentials';
 import { usePlatformSocket, type PlatformSocket } from './net/usePlatformSocket';
@@ -17,11 +19,13 @@ import { isDrawGuessSnapshot } from './plugins/draw-guess/view-model';
 import { isSpyfallSnapshot } from './plugins/spyfall/view-model';
 import type { GameStageProps } from './plugins/types';
 import { isWerewolfSnapshot } from './plugins/werewolf/view-model';
-import { useLiveKitVoice } from './voice/useLiveKitVoice';
+import type { DashboardMember } from './components/webrtc/types';
+import { useLiveKitVoice, type VoiceMemberInfo } from './voice/useLiveKitVoice';
 
 const WerewolfStage = lazy(() => import('./plugins/werewolf/WerewolfStage').then((m) => ({ default: m.WerewolfStage })));
 const SpyfallStage = lazy(() => import('./plugins/spyfall/SpyfallStage').then((m) => ({ default: m.SpyfallStage })));
 const DrawGuessStage = lazy(() => import('./plugins/draw-guess/DrawGuessStage').then((m) => ({ default: m.DrawGuessStage })));
+const GlobalWebrtcPage = lazy(() => import('./components/webrtc/GlobalWebrtcPage').then((m) => ({ default: m.GlobalWebrtcPage })));
 
 export default function App() {
   return (
@@ -37,6 +41,7 @@ function Platform() {
   const socket = usePlatformSocket();
   const { client, status, session, snapshot, notice } = socket;
   const say = useToast();
+  const [route, navigate] = useAppRoute();
 
   useEffect(() => {
     if (!notice) return;
@@ -56,7 +61,13 @@ function Platform() {
 
   let body: ReactNode;
   if (snapshot && session) {
-    body = <RoomShell socket={socket} />;
+    body = <RoomShell socket={socket} route={route} navigate={navigate} />;
+  } else if (route === 'webrtc') {
+    body = (
+      <Suspense fallback={<PageLoading text="正在载入实时监控…" />}>
+        <GlobalWebrtcPage room={null} onBack={() => navigate('main')} />
+      </Suspense>
+    );
   } else if (session) {
     body = <Restoring />;
   } else {
@@ -69,6 +80,7 @@ function Platform() {
         pending={socket.entryPending}
         onCreate={(gameId: PlayableGameId) => client.createRoom(gameId, nickname.trim())}
         onJoin={(code) => client.joinRoom(code, nickname.trim())}
+        onOpenWebrtc={() => navigate('webrtc')}
       />
     );
   }
@@ -92,21 +104,42 @@ function Restoring() {
   );
 }
 
-function RoomShell({ socket }: { socket: PlatformSocket }) {
+function RoomShell({ socket, route, navigate }: { socket: PlatformSocket; route: AppRoute; navigate: (r: AppRoute) => void }) {
   const { client, status, session, snapshot, voicePolicy, clockOffsetMs, inFlightCommandId } = socket;
   const room = snapshot!.room;
   const game = snapshot!.game;
   const me = room.members.find((m) => m.playerId === session?.playerId);
+  const selfId = session?.playerId ?? null;
+
+  // 成员表只在成员变化时重建：语音采样据此把音轨关联到昵称与身份色，监控台据此画拓扑节点
+  const dashboardMembers = useMemo<DashboardMember[]>(
+    () => room.members.map((m) => ({ playerId: m.playerId, nickname: m.nickname, color: tintOf(m.colorIndex).color, isConnected: m.isConnected })),
+    [room.members],
+  );
+  const memberDirectory = useMemo(() => {
+    const directory = new Map<string, VoiceMemberInfo>();
+    for (const m of dashboardMembers) directory.set(m.playerId, { nickname: m.nickname, color: m.color });
+    return directory;
+  }, [dashboardMembers]);
 
   const voice = useLiveKitVoice({
     session,
     policyCanPublishAudio: voicePolicy?.canPublishAudio ?? null,
     userDesiredMicEnabled: !(me?.voiceMutedByUser ?? false),
     onSetUserMuted: useCallback((muted: boolean) => void client.send({ event: 'set_voice_mute_preference', muted }), [client]),
+    memberDirectory,
   });
 
   const meta = findGameCatalogEntry(room.gameId);
-  const footerDock = <VoiceDock voice={voice} meColor={tintOf(me?.colorIndex).color} meInitial={initialOf(me?.nickname)} />;
+  const footerDock = (
+    <VoiceDock
+      voice={voice}
+      meColor={tintOf(me?.colorIndex).color}
+      meInitial={initialOf(me?.nickname)}
+      members={dashboardMembers}
+      selfId={selfId}
+    />
+  );
   const common: Omit<GameStageProps<never>, 'snapshot'> = {
     room,
     client,
@@ -122,28 +155,40 @@ function RoomShell({ socket }: { socket: PlatformSocket }) {
   else if (isDrawGuessSnapshot(game, room)) stage = <DrawGuessStage snapshot={game} {...common} />;
   else stage = <UnsupportedGame />;
 
+  const onWebrtc = route === 'webrtc';
   return (
-    <div className="flex h-dvh flex-col overflow-hidden">
-      <PlatformHeader
-        roomCode={room.roomCode}
-        gameName={meta?.name ?? '未知游戏'}
-        wsStatus={status}
-        roundActive={game.phase !== 'LOBBY'}
-        onLeave={() => client.leaveRoom()}
-      />
-      <div className="relative min-h-0 flex-1">
-        <Suspense fallback={<StageLoading />}>{stage}</Suspense>
+    <>
+      <div className="flex h-dvh flex-col overflow-hidden" hidden={onWebrtc}>
+        <PlatformHeader
+          roomCode={room.roomCode}
+          gameName={meta?.name ?? '未知游戏'}
+          wsStatus={status}
+          roundActive={game.phase !== 'LOBBY'}
+          onLeave={() => client.leaveRoom()}
+          onOpenWebrtc={() => navigate('webrtc')}
+        />
+        <div className="relative min-h-0 flex-1">
+          <Suspense fallback={<PageLoading text="正在载入游戏…" />}>{stage}</Suspense>
+        </div>
       </div>
-    </div>
+      {onWebrtc && (
+        <Suspense fallback={<PageLoading text="正在载入实时监控…" />}>
+          <GlobalWebrtcPage
+            room={{ roomCode: room.roomCode, voice, members: dashboardMembers, selfId }}
+            onBack={() => navigate('main')}
+          />
+        </Suspense>
+      )}
+    </>
   );
 }
 
-function StageLoading() {
+function PageLoading({ text }: { text: string }) {
   return (
     <div className="grid h-full place-items-center">
       <div className="flex items-center gap-2 text-[14px] text-ivory-200/80">
         <Loader2 className="size-4 animate-spin" />
-        正在载入游戏…
+        {text}
       </div>
     </div>
   );

@@ -122,6 +122,8 @@ export async function startE2eServer(options = {}) {
     fixedDealProvider: options.fixedDealProvider,
     spyfallOptions: options.spyfallOptions,
     drawGuessOptions: options.drawGuessOptions,
+    dashboardToken: options.dashboardToken,
+    dashboardSseIntervalMs: options.dashboardSseIntervalMs,
     rng: options.rng,
   });
 

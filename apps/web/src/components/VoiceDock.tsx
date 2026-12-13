@@ -1,10 +1,12 @@
 // 右下角共享语音胶囊（移植自定稿原型 VoiceDock）：开闭麦 + 链路徽标；徽标点开真实音频诊断弹出层。
 // 三款游戏共用；数据全部来自 useLiveKitVoice（@online/webrtc 采集），缺测一律显示「—」。
 // 1Hz 统计只由打开的诊断弹出层经 useVoiceStats 订阅，胶囊本身与游戏舞台不随统计刷新重渲染。
+// 诊断弹出层可一键展开房内实时监控台（懒加载分包，打开后才下载图表代码）。
 import * as Popover from '@radix-ui/react-popover';
 import { CONNECTION_ROUTE_LABELS_ZH, CONNECTION_ROUTES, type ConnectionRoute } from '@online/webrtc';
 import { motion } from 'motion/react';
 import {
+  Activity,
   ArrowLeftRight,
   CheckCircle2,
   Loader2,
@@ -20,12 +22,15 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { useState, type ReactNode } from 'react';
+import { lazy, Suspense, useState, type ReactNode } from 'react';
 import { cn } from '../lib/utils';
+import { meterLevel, METERS, type MeterSpec } from '../voice/metric-specs';
 import type { LiveKitVoice } from '../voice/useLiveKitVoice';
-import type { DiagnosticsMeters } from '../voice/voice-stats';
 import { useVoiceStats } from '../voice/voice-stats-store';
-import { useToast } from './Toast';
+import { useRouteSwitch } from './useRouteSwitch';
+import type { DashboardMember } from './webrtc/types';
+
+const InRoomWebrtcDashboard = lazy(() => import('./webrtc/InRoomWebrtcDashboard').then((m) => ({ default: m.InRoomWebrtcDashboard })));
 
 type LinkState = 'direct' | 'relay' | 'connecting' | 'off';
 
@@ -51,25 +56,27 @@ export interface VoiceDockProps {
   readonly voice: LiveKitVoice;
   readonly meColor: string;
   readonly meInitial: string;
+  /** 本房成员（拓扑图节点与按流明细关联用）。 */
+  readonly members: readonly DashboardMember[];
+  readonly selfId: string | null;
 }
 
-export function VoiceDock({ voice, meColor, meInitial }: VoiceDockProps) {
-  const say = useToast();
+export function VoiceDock({ voice, meColor, meInitial, members, selfId }: VoiceDockProps) {
   const [open, setOpen] = useState(false);
+  const [dashboardOpen, setDashboardOpen] = useState(false);
+  const [dashboardMounted, setDashboardMounted] = useState(false);
+  const openDashboard = () => {
+    setOpen(false);
+    setDashboardMounted(true);
+    setDashboardOpen(true);
+  };
   const link = linkOf(voice);
   const ls = LINK_STYLE[link.state];
   const muteStatus = voice.summary.muteStatus;
   const nightLock = muteStatus === 'server_night_muted';
   const selfMuted = !voice.observer.userDesiredMicEnabled;
 
-  const changeRoute = (r: ConnectionRoute) => {
-    if (r === voice.route) return;
-    const prev = voice.changeRoute(r);
-    say({
-      text: `语音线路：${CONNECTION_ROUTE_LABELS_ZH[r]}`,
-      undo: () => voice.changeRoute(prev),
-    });
-  };
+  const changeRoute = useRouteSwitch(voice);
 
   const micLabel = nightLock
     ? selfMuted
@@ -155,35 +162,38 @@ export function VoiceDock({ voice, meColor, meInitial }: VoiceDockProps) {
             className="glass z-50 w-[min(340px,calc(100vw-16px))] rounded-2xl p-3 text-ivory-100 shadow-[var(--shadow-float)] outline-none"
           >
             <AudioDiagnosticsPopover voice={voice} link={link} meColor={meColor} meInitial={meInitial} onRoute={changeRoute} />
+            <button
+              type="button"
+              data-testid="voice-open-dashboard-btn"
+              onClick={openDashboard}
+              className="mt-2.5 flex h-9 w-full items-center justify-center gap-1.5 rounded-xl bg-[#2f9cc8]/15 text-[13px] font-bold text-[#8fd3ec] ring-1 ring-[#2f9cc8]/45 transition hover:bg-[#2f9cc8]/25 active:scale-[0.98]"
+            >
+              <Activity className="size-4" />
+              打开实时监控台
+            </button>
             <Popover.Arrow className="fill-[#18242b]" />
           </Popover.Content>
         </Popover.Portal>
       </Popover.Root>
+      {dashboardMounted && (
+        <Suspense fallback={null}>
+          <InRoomWebrtcDashboard
+            open={dashboardOpen}
+            onOpenChange={setDashboardOpen}
+            voice={voice}
+            members={members}
+            selfId={selfId}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }
 
 // ------------------------------------------------------------------ 诊断弹出层
 
-interface MeterSpec {
-  readonly key: keyof DiagnosticsMeters;
-  readonly label: string;
-  readonly unit: string;
-  readonly max: number;
-  readonly warn: number;
-  readonly bad: number;
-  readonly digits: number;
-}
-
-const METERS: readonly MeterSpec[] = [
-  { key: 'rttMs', label: '往返延迟', unit: '毫秒', max: 400, warn: 150, bad: 300, digits: 0 },
-  { key: 'lossPct', label: '丢包率', unit: '%', max: 10, warn: 2, bad: 5, digits: 1 },
-  { key: 'jitterMs', label: '抖动', unit: '毫秒', max: 80, warn: 30, bad: 60, digits: 0 },
-  { key: 'concealPct', label: '补偿比例', unit: '%', max: 12, warn: 3, bad: 8, digits: 1 },
-];
-
 function Meter({ spec, value }: { spec: MeterSpec; value: number | null }) {
-  const level = value === null ? 'none' : value >= spec.bad ? 'bad' : value >= spec.warn ? 'warn' : 'good';
+  const level = meterLevel(spec, value);
   const pos = value === null ? 0 : Math.min(1, value / spec.max);
   const color = level === 'bad' ? '#e06a55' : level === 'warn' ? '#e0a84a' : '#3ddc97';
   return (

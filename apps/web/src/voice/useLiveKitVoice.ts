@@ -8,10 +8,14 @@
  * - 发言权由两个权威共同决定：WS 房间媒体策略（夜晚 canPublishAudio=false）与 LiveKit 本端麦克风发布权限，
  *   两者都放行才允许开麦；用户自己的开 / 闭麦意愿由服务端成员字段 voiceMutedByUser 保存，刷新后可恢复；
  *   只有权限 / 设备类永久失败才把意愿改写为闭麦，临时异常保留意愿；
- * - 1 秒一次按音轨 / SSRC 采集真实 RTCStatsReport，结果写入外部 VoiceStatsStore，只有订阅者（诊断浮层、观测钩子）刷新。
+ * - 1 秒一次按音轨 / SSRC 采集真实 RTCStatsReport，结果写入外部 VoiceStatsStore，只有订阅者（诊断浮层、监控台、观测钩子）刷新；
+ *   每条音轨按 LiveKit identity（= playerId）映射到房间成员的中文昵称与固定身份色；
+ * - 重连、发言许可变化、手动换线与 ICE 切路写入监控台时间线；导出诊断快照一律经 @online/webrtc 脱敏。
  */
 import {
   browserIceConfiguration,
+  buildSanitizedDiagnosticsExport,
+  CONNECTION_ROUTE_LABELS_ZH,
   createVoiceSessionObserverState,
   reduceVoiceSessionObserver,
   relayRouteAvailable,
@@ -25,10 +29,11 @@ import {
   type VoiceUiSummary,
 } from '@online/webrtc';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { copyText, downloadTextFile } from '../lib/clipboard';
 import { fetchVoiceEnabled, requestVoiceToken } from '../net/api';
 import type { LiveKitSession } from './livekit-runtime';
 import { micFailureOf } from './voice-rules';
-import { EMPTY_STATS_STATE, stepVoiceStats, type DebugLatestStats } from './voice-stats';
+import { EMPTY_STATS_STATE, stepVoiceStats, type DebugLatestStats, type TrackStatsReport } from './voice-stats';
 import { VoiceStatsStore } from './voice-stats-store';
 
 export type VoiceAvailability = 'idle' | 'checking' | 'disabled' | 'error' | 'active';
@@ -47,6 +52,20 @@ export interface UseLiveKitVoiceParams {
   readonly userDesiredMicEnabled: boolean;
   /** 把用户开 / 闭麦意愿同步给服务端。 */
   readonly onSetUserMuted: (muted: boolean) => void;
+  /** 房间成员表：LiveKit identity（playerId）→ 中文昵称与固定身份色，用于把每条音轨关联到具体玩家。 */
+  readonly memberDirectory?: ReadonlyMap<string, VoiceMemberInfo>;
+}
+
+export interface VoiceMemberInfo {
+  readonly nickname: string;
+  readonly color: string;
+}
+
+export interface DiagnosticsExportResult {
+  /** 脱敏后的诊断 JSON 文本。 */
+  readonly json: string;
+  readonly copied: boolean;
+  readonly downloaded: boolean;
 }
 
 export interface LiveKitVoice {
@@ -68,6 +87,10 @@ export interface LiveKitVoice {
   resumeAudio(): void;
   /** 语音进入 error 后由用户触发：重新申请语音凭证并建立新的 LiveKit 会话。 */
   reconnect(): void;
+  /**
+   * 生成脱敏诊断快照：写入只读 window.__PARTY_ONLINE_WEBRTC_EXPORT__，并尝试复制到剪贴板、下载为文件。
+   */
+  exportDiagnosticsJson(): Promise<DiagnosticsExportResult>;
 }
 
 export interface VoiceDebugSnapshot {
@@ -93,6 +116,8 @@ type DebugBase = Omit<VoiceDebugSnapshot, 'statsSampleCount' | 'latestStats'>;
 declare global {
   interface Window {
     __PARTY_ONLINE_VOICE_DEBUG__?: VoiceDebugSnapshot;
+    /** 最近一次导出的脱敏诊断 JSON（只读，供 E2E 审计零凭证泄露）。 */
+    readonly __PARTY_ONLINE_WEBRTC_EXPORT__?: string;
   }
 }
 
@@ -115,8 +140,14 @@ function sameObserverState(a: VoiceSessionObserverState, b: VoiceSessionObserver
   return ka.length === Object.keys(b).length && ka.every((k) => Object.is(a[k], b[k]));
 }
 
+/** 两位数补零的本地时间戳，用作导出文件名。 */
+function fileStamp(d: Date): string {
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+}
+
 export function useLiveKitVoice(params: UseLiveKitVoiceParams): LiveKitVoice {
-  const { session, policyCanPublishAudio, userDesiredMicEnabled, onSetUserMuted } = params;
+  const { session, policyCanPublishAudio, userDesiredMicEnabled, onSetUserMuted, memberDirectory } = params;
   const roomCode = session?.roomCode ?? null;
   const playerId = session?.playerId ?? null;
   const recoveryToken = session?.recoveryToken ?? null;
@@ -151,6 +182,16 @@ export function useLiveKitVoice(params: UseLiveKitVoiceParams): LiveKitVoice {
   const micDirty = useRef(false);
   const onSetUserMutedRef = useRef(onSetUserMuted);
   onSetUserMutedRef.current = onSetUserMuted;
+  const directoryRef = useRef(memberDirectory);
+  directoryRef.current = memberDirectory;
+  const policyRef = useRef(policyCanPublishAudio);
+  policyRef.current = policyCanPublishAudio;
+
+  /** 按 identity 补上成员昵称与身份色（成员表随房间快照更新，采样时读取最新值）。 */
+  const withMember = useCallback((r: TrackStatsReport): TrackStatsReport => {
+    const member = r.participantIdentity === undefined ? undefined : directoryRef.current?.get(r.participantIdentity);
+    return member ? { ...r, participantLabel: member.nickname, participantColor: member.color } : r;
+  }, []);
 
   const refreshLocalPublished = useCallback(() => {
     setLocalPublished(sessionRef.current?.isLocalAudioPublished() ?? false);
@@ -196,6 +237,16 @@ export function useLiveKitVoice(params: UseLiveKitVoiceParams): LiveKitVoice {
     dispatch({ type: 'SERVER_POLICY_CHANGED', canPublish: serverCanPublish });
     void reconcileMic();
   }, [serverCanPublish, dispatch, reconcileMic]);
+
+  // 发言许可翻转写入监控台时间线（首次取值不算事件）
+  const lastCanPublish = useRef<boolean | null>(null);
+  useEffect(() => {
+    const prev = lastCanPublish.current;
+    lastCanPublish.current = serverCanPublish;
+    if (prev === null || prev === serverCanPublish) return;
+    if (serverCanPublish) statsStore.recordEvent('open-mic', '服务端恢复发言许可');
+    else statsStore.recordEvent('night-mute', policyRef.current === false ? '房间入夜，服务端收回全员发言许可' : '语音转发服务收回本端发言许可');
+  }, [serverCanPublish, statsStore]);
 
   useEffect(() => {
     dispatch({ type: 'USER_MIC_INTENT_CHANGED', enabled: userDesiredMicEnabled });
@@ -285,10 +336,12 @@ export function useLiveKitVoice(params: UseLiveKitVoiceParams): LiveKitVoice {
         reconnecting: () => {
           setReconnectCount((n) => n + 1);
           setConnected(false);
+          statsStore.recordEvent('reconnecting', '与语音转发服务的连接中断，正在自动恢复');
           dispatch({ type: 'RECONNECTING', now: Date.now(), sessionGeneration: generation() });
         },
         reconnected: () => {
           setConnected(true);
+          statsStore.recordEvent('reconnected', '语音链路已自动恢复');
           dispatch({ type: 'CONNECTED', path: 'unknown', now: Date.now(), sessionGeneration: generation() });
           void reconcileMic();
         },
@@ -340,9 +393,9 @@ export function useLiveKitVoice(params: UseLiveKitVoiceParams): LiveKitVoice {
             const reports = await s.collectStatsReports();
             if (cancelled) return;
             const now = Date.now();
-            const step = stepVoiceStats(statsState, reports, now);
+            const step = stepVoiceStats(statsState, reports.map(withMember), now);
             statsState = step.state;
-            statsStore.set(step.view);
+            statsStore.publish(step);
             dispatch({
               type: 'TELEMETRY',
               path: step.view.transportPath,
@@ -379,7 +432,7 @@ export function useLiveKitVoice(params: UseLiveKitVoiceParams): LiveKitVoice {
       setRoomName(null);
       dispatch({ type: 'STOP', now: Date.now() });
     };
-  }, [roomCode, playerId, recoveryToken, route, attempt, dispatch, reconcileMic, refreshLocalPublished, statsStore]);
+  }, [roomCode, playerId, recoveryToken, route, attempt, dispatch, reconcileMic, refreshLocalPublished, statsStore, withMember]);
 
   // ---------------------------------------------------------------- 对外操作
 
@@ -388,10 +441,13 @@ export function useLiveKitVoice(params: UseLiveKitVoiceParams): LiveKitVoice {
   const changeRoute = useCallback(
     (next: ConnectionRoute) => {
       const prev = route;
-      if (next !== prev) setRoute(next);
+      if (next !== prev) {
+        setRoute(next);
+        statsStore.recordEvent('route-change', `${CONNECTION_ROUTE_LABELS_ZH[prev]} → ${CONNECTION_ROUTE_LABELS_ZH[next]}`);
+      }
       return prev;
     },
-    [route],
+    [route, statsStore],
   );
 
   const toggleMic = useCallback(() => {
@@ -406,6 +462,36 @@ export function useLiveKitVoice(params: UseLiveKitVoiceParams): LiveKitVoice {
   }, []);
 
   const reconnect = useCallback(() => setAttempt((n) => n + 1), []);
+
+  const exportDiagnosticsJson = useCallback(async (): Promise<DiagnosticsExportResult> => {
+    const now = new Date();
+    const payload = buildSanitizedDiagnosticsExport(
+      {
+        availability,
+        route,
+        relayAvailable,
+        lifecycle: observer.lifecycle,
+        statusZh: summary.statusLabelZh,
+        muteZh: summary.muteLabelZh,
+        voice: window.__PARTY_ONLINE_VOICE_DEBUG__ ?? null,
+        dashboard: statsStore.getDashboard(),
+      },
+      now,
+    );
+    const json = JSON.stringify(payload, null, 2);
+    Object.defineProperty(window, '__PARTY_ONLINE_WEBRTC_EXPORT__', {
+      value: json,
+      writable: false,
+      enumerable: false,
+      configurable: true,
+    });
+    const copied = await copyText(json).then(
+      () => true,
+      () => false,
+    );
+    const downloaded = downloadTextFile(json, `同游-语音诊断-${fileStamp(now)}.json`, 'application/json');
+    return { json, copied, downloaded };
+  }, [availability, route, relayAvailable, observer.lifecycle, summary, statsStore]);
 
   // ---------------------------------------------------------------- 只读 E2E 观测钩子（不含凭证、密钥与地址）
 
@@ -468,6 +554,7 @@ export function useLiveKitVoice(params: UseLiveKitVoiceParams): LiveKitVoice {
       toggleMic,
       resumeAudio,
       reconnect,
+      exportDiagnosticsJson,
     }),
     [
       availability,
@@ -486,6 +573,7 @@ export function useLiveKitVoice(params: UseLiveKitVoiceParams): LiveKitVoice {
       toggleMic,
       resumeAudio,
       reconnect,
+      exportDiagnosticsJson,
     ],
   );
 }

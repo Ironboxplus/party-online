@@ -5,6 +5,7 @@
 
 import { runWerewolfLiveKitE2e } from './specs/01-werewolf-livekit.mjs';
 import { runSpyfallAndDrawGuessE2e } from './specs/02-spyfall-and-draw-guess.mjs';
+import { runWebrtcDashboardE2e } from './specs/04-webrtc-dashboard.mjs';
 
 const suites = [
   {
@@ -14,6 +15,10 @@ const suites = [
   {
     name: '02-spyfall-and-draw-guess (谁是间谍 + 你画我猜 三浏览器全链路)',
     fn: runSpyfallAndDrawGuessE2e,
+  },
+  {
+    name: '04-webrtc-dashboard (双视角实时 WebRTC 房内监控台 + /webrtc SFU SSE 大盘)',
+    fn: runWebrtcDashboardE2e,
   },
 ];
 

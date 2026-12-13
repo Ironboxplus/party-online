@@ -28,6 +28,7 @@ import {
   validateDeckConfig,
   voiceTokenRequestSchema,
   voiceTokenResponseSchema,
+  webrtcDashboardOverviewSchema,
 } from '../src/index.js';
 
 describe('GAME_CATALOG 多形态插件清单与 MediaPolicy', () => {
@@ -360,6 +361,75 @@ describe('Zod v4 协议 Schema 边界校验', () => {
         nightPhaseIndex: 0,
         phaseStartedAt: 1000,
         phaseEndsAt: 13000,
+      }).success,
+    ).toBe(true);
+
+    expect(
+      webrtcDashboardOverviewSchema.safeParse({
+        timestamp: 1_700_000_000_000,
+        serverUptimeSec: 42,
+        voiceEnabled: true,
+        authRequired: false,
+        activeGameRooms: 1,
+        totalConnectedPlayers: 3,
+        sfuReachable: true,
+        sfuRoomsCount: 1,
+        sfuTotalParticipants: 3,
+        sfuTotalPublishedTracks: 3,
+        webhookBackstopCount: 0,
+        policyEnforcementCount: 2,
+        rooms: [
+          {
+            roomCode: 'AB23',
+            gameId: 'one-night-werewolf',
+            gameNameZh: '三人一夜狼人杀',
+            phase: 'DAY',
+            memberCount: 3,
+            connectedMemberCount: 3,
+            mediaPolicy: createMediaPolicy({
+              canPublishAudio: true,
+              reason: 'OPEN_MIC',
+              updatedAt: 1_700_000_000_000,
+            }),
+            livekitRoomName: 'room-ab23',
+            sfuActive: true,
+            members: [
+              {
+                playerId: 'p-1',
+                nickname: '阿明',
+                isConnected: true,
+                isHost: true,
+                voiceMutedByUser: false,
+                colorIndex: 0,
+              },
+            ],
+            sfuParticipants: [
+              {
+                identity: 'p-1',
+                nickname: '阿明',
+                isConnected: true,
+                state: 'ACTIVE',
+                canPublish: true,
+                canPublishSources: ['microphone'],
+                trackCount: 1,
+                activeAudioTracks: 1,
+                mutedAudioTracks: 0,
+                joinedAt: 1_700_000_000_000,
+              },
+            ],
+          },
+        ],
+        recentEvents: [
+          {
+            id: 'ev-1',
+            at: 1_700_000_000_000,
+            roomCode: 'AB23',
+            kind: 'policy_enforced',
+            summaryZh: '已同步房间语音权限（允许发言）',
+            canPublish: true,
+            affectedCount: 3,
+          },
+        ],
       }).success,
     ).toBe(true);
   });

@@ -6,3 +6,4 @@ export * from './ice-validation.js';
 export * from './audio-webrtc-stats.js';
 export * from './voice-session-observer.js';
 export * from './media-profiles.js';
+export * from './observability-presentation.js';

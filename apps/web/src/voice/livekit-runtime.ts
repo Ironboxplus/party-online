@@ -52,7 +52,7 @@ export interface LiveKitSession {
   isAudioBlocked(): boolean;
   /** 用户手势内恢复被浏览器拦截的自动播放；返回恢复后是否仍被拦截。 */
   resumeAudio(): Promise<boolean>;
-  /** 每条远端音轨各一份订阅端报告 + 本端麦克风一份发布端报告。 */
+  /** 每条远端音轨各一份订阅端报告 + 本端麦克风一份发布端报告；均附带所属成员 identity。 */
   collectStatsReports(): Promise<TrackStatsReport[]>;
   /** 解绑事件、移除音频元素并断开；之后不再触发任何回调。 */
   close(): void;
@@ -80,7 +80,8 @@ export function createLiveKitSession(events: LiveKitSessionEvents): LiveKitSessi
       audioPreset: AudioPresets.speech,
     },
   });
-  const attached = new Map<string, { track: RemoteTrack; elements: HTMLMediaElement[] }>();
+  /** 远端音轨 → 播放元素与所属成员 identity（统计报告据此关联到具体玩家）。 */
+  const attached = new Map<string, { track: RemoteTrack; elements: HTMLMediaElement[]; identity: string }>();
   let unsubscribedSeq = 0;
   let closed = false;
 
@@ -90,13 +91,13 @@ export function createLiveKitSession(events: LiveKitSessionEvents): LiveKitSessi
   };
   const publication = () => room.localParticipant.getTrackPublication(Track.Source.Microphone);
 
-  room.on(RoomEvent.TrackSubscribed, (track) => {
+  room.on(RoomEvent.TrackSubscribed, (track, _publication, participant) => {
     if (track.kind !== Track.Kind.Audio) return;
     const key = track.sid ?? `unsid-${++unsubscribedSeq}`;
     if (attached.has(key)) return;
     const el = track.attach();
     audioSink().appendChild(el);
-    attached.set(key, { track, elements: [el] });
+    attached.set(key, { track, elements: [el], identity: participant.identity });
     events.remoteAudioCountChanged(attached.size);
   });
   room.on(RoomEvent.TrackUnsubscribed, (track) => {
@@ -147,16 +148,19 @@ export function createLiveKitSession(events: LiveKitSessionEvents): LiveKitSessi
       return !room.canPlaybackAudio;
     },
     async collectStatsReports() {
-      const pending = [...attached.entries()].map(async ([trackKey, { track }]): Promise<TrackStatsReport | null> => {
+      const pending = [...attached.entries()].map(async ([trackKey, { track, identity }]): Promise<TrackStatsReport | null> => {
         const report = await track.getRTCStatsReport();
-        return report ? { trackKey, direction: 'inbound', report } : null;
+        return report ? { trackKey, direction: 'inbound', report, participantIdentity: identity } : null;
       });
       const local = publication()?.track;
       if (local) {
+        const identity = room.localParticipant.identity;
         pending.push(
           local
             .getRTCStatsReport()
-            .then((report): TrackStatsReport | null => (report ? { trackKey: local.sid ?? 'local-mic', direction: 'outbound', report } : null)),
+            .then((report): TrackStatsReport | null =>
+              report ? { trackKey: local.sid ?? 'local-mic', direction: 'outbound', report, participantIdentity: identity } : null,
+            ),
         );
       }
       const reports = await Promise.all(pending);

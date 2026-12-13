@@ -12,6 +12,7 @@
  * - start() 支持端口 0 随机分配，close() 彻底释放全部监听、连接与定时器。
  */
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -22,6 +23,8 @@ import {
   ERROR_MESSAGES,
   voiceTokenRequestSchema,
   type RoleId,
+  type WebrtcDashboardOverview,
+  type WebrtcDashboardRoom,
 } from '@online/shared';
 import type { ServerTimingConfig } from './config.js';
 import type { GamePlugin } from './platform/GamePlugin.js';
@@ -41,6 +44,7 @@ import {
 
 export const DEFAULT_WS_HEARTBEAT_INTERVAL_MS = 15_000;
 export const DEFAULT_WS_MAX_PAYLOAD_BYTES = 64 * 1024;
+export const DEFAULT_DASHBOARD_SSE_INTERVAL_MS = 1_500;
 export const DEFAULT_WS_RATE_LIMIT = {
   refillPerSecond: 40,
   burst: 80,
@@ -73,6 +77,10 @@ export interface AppServerOptions {
   readonly wsRateLimit?: WsRateLimitConfig | false;
   /** 平台同时允许的活跃房间上限，默认 500。 */
   readonly maxRooms?: number;
+  /** 可选 WebRTC 全局监控面板访问口令（默认读 process.env.DASHBOARD_TOKEN）。 */
+  readonly dashboardToken?: string;
+  /** SSE /api/webrtc/stream 推送周期（ms），默认 1500ms。 */
+  readonly dashboardSseIntervalMs?: number;
   readonly staticWebDir?: string;
 }
 
@@ -142,6 +150,93 @@ export function createAppServer(
     maxRooms: options.maxRooms,
   });
 
+  const serverCreatedAt = Date.now();
+  const dashboardToken =
+    options.dashboardToken !== undefined
+      ? options.dashboardToken.trim() || undefined
+      : process.env.DASHBOARD_TOKEN?.trim() || undefined;
+  const dashboardSseIntervalMs = Math.max(
+    100,
+    options.dashboardSseIntervalMs ?? DEFAULT_DASHBOARD_SSE_INTERVAL_MS,
+  );
+
+  interface ActiveSseClient {
+    readonly res: express.Response;
+    readonly timer: ReturnType<typeof setInterval>;
+    closed: boolean;
+  }
+  const activeSseClients = new Set<ActiveSseClient>();
+
+  function constantTimeSecretEqual(expected: string, actual: string): boolean {
+    const a = Buffer.from(expected, 'utf8');
+    const b = Buffer.from(actual, 'utf8');
+    if (a.length !== b.length) return false;
+    return crypto.timingSafeEqual(a, b);
+  }
+
+  function isDashboardAuthorized(req: express.Request): boolean {
+    if (!dashboardToken) return true;
+    const authHeader = req.header('authorization')?.trim() ?? '';
+    const bearerMatch = /^Bearer\s+(.+)$/i.exec(authHeader);
+    const queryToken =
+      typeof req.query.token === 'string' ? req.query.token.trim() : '';
+    const candidate = bearerMatch ? bearerMatch[1]!.trim() : queryToken;
+    if (!candidate) return false;
+    return constantTimeSecretEqual(dashboardToken, candidate);
+  }
+
+  async function buildWebrtcDashboardOverview(): Promise<WebrtcDashboardOverview> {
+    const roomSummaries = roomManager.getDashboardRoomSummaries();
+    const sfu = await voiceService.collectSfuOverview();
+    const telemetry = voiceService.getDashboardTelemetry();
+
+    const rooms: WebrtcDashboardRoom[] = roomSummaries.map((summary) => {
+      const sfuParticipants = [
+        ...(sfu.participantsByLiveKitRoom.get(summary.livekitRoomName) ?? []),
+      ];
+      return {
+        roomCode: summary.roomCode,
+        gameId: summary.gameId,
+        gameNameZh: summary.gameNameZh,
+        phase: summary.phase,
+        memberCount: summary.memberCount,
+        connectedMemberCount: summary.connectedMemberCount,
+        mediaPolicy: summary.mediaPolicy,
+        livekitRoomName: summary.livekitRoomName,
+        sfuActive:
+          sfu.activeLiveKitRoomNames.has(summary.livekitRoomName) ||
+          sfuParticipants.length > 0,
+        members: summary.members,
+        sfuParticipants,
+      };
+    });
+
+    const totalConnectedPlayers = rooms.reduce(
+      (sum, room) => sum + room.connectedMemberCount,
+      0,
+    );
+
+    return {
+      timestamp: Date.now(),
+      serverUptimeSec: Math.max(
+        0,
+        Math.floor((Date.now() - serverCreatedAt) / 1_000),
+      ),
+      voiceEnabled: voiceService.isEnabled(),
+      authRequired: Boolean(dashboardToken),
+      activeGameRooms: rooms.length,
+      totalConnectedPlayers,
+      sfuReachable: sfu.sfuReachable,
+      sfuRoomsCount: sfu.sfuRoomsCount,
+      sfuTotalParticipants: sfu.sfuTotalParticipants,
+      sfuTotalPublishedTracks: sfu.sfuTotalPublishedTracks,
+      webhookBackstopCount: telemetry.webhookBackstopCount,
+      policyEnforcementCount: telemetry.policyEnforcementCount,
+      rooms,
+      recentEvents: telemetry.recentEvents,
+    };
+  }
+
   const app = express();
 
   // LiveKit Webhook 端点必须保留原始 raw body 以校验 JWT + SHA-256 签名，故挂载于 express.json() 之前
@@ -194,6 +289,7 @@ export function createAppServer(
               target.roomCode,
               participantId,
               target.mediaPolicy,
+              { source: 'webhook' },
             );
             enforced = true;
           }
@@ -221,6 +317,80 @@ export function createAppServer(
     res.json({
       games: pluginRegistry.listCatalog(),
     });
+  });
+
+  // WebRTC 全局实时监控总览（REST 快照）
+  app.get('/api/webrtc/overview', async (req, res) => {
+    if (!isDashboardAuthorized(req)) {
+      res.status(401).json({
+        code: 'UNAUTHORIZED',
+        messageZh: ERROR_MESSAGES.UNAUTHORIZED,
+        authRequired: true,
+      });
+      return;
+    }
+
+    const overview = await buildWebrtcDashboardOverview();
+    res.json(overview);
+  });
+
+  // WebRTC 全局实时监控推送流（标准 SSE，建链即推首帧，随后每 1500ms 刷新）
+  app.get('/api/webrtc/stream', async (req, res) => {
+    if (!isDashboardAuthorized(req)) {
+      res.status(401).json({
+        code: 'UNAUTHORIZED',
+        messageZh: ERROR_MESSAGES.UNAUTHORIZED,
+        authRequired: true,
+      });
+      return;
+    }
+
+    res.status(200);
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    let inFlight = false;
+    const writeOverview = async (clientRef: ActiveSseClient) => {
+      if (clientRef.closed || inFlight || res.writableEnded) return;
+      inFlight = true;
+      try {
+        const overview = await buildWebrtcDashboardOverview();
+        if (!clientRef.closed && !res.writableEnded) {
+          res.write(`event: overview\ndata: ${JSON.stringify(overview)}\n\n`);
+        }
+      } catch {
+        // 监控推流异常隔离，绝不中断主服务
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    const clientRef: ActiveSseClient = {
+      res,
+      closed: false,
+      timer: setInterval(() => {
+        void writeOverview(clientRef);
+      }, dashboardSseIntervalMs),
+    };
+    clientRef.timer.unref();
+    activeSseClients.add(clientRef);
+
+    const cleanup = () => {
+      if (clientRef.closed) return;
+      clientRef.closed = true;
+      clearInterval(clientRef.timer);
+      activeSseClients.delete(clientRef);
+    };
+
+    req.on('close', cleanup);
+    res.on('close', cleanup);
+    res.on('error', cleanup);
+
+    // 建立连接立即推送首帧
+    await writeOverview(clientRef);
   });
 
   app.post('/api/rooms/:roomCode/voice-token', async (req, res) => {
@@ -457,6 +627,20 @@ export function createAppServer(
         clearInterval(heartbeatTimer);
         heartbeatTimer = null;
       }
+
+      // 主动关闭所有活跃 SSE 监控推送连接，确保 server.close() 零悬挂句柄
+      for (const sseClient of activeSseClients) {
+        sseClient.closed = true;
+        clearInterval(sseClient.timer);
+        try {
+          if (!sseClient.res.writableEnded) {
+            sseClient.res.end();
+          }
+        } catch {
+          // ignore
+        }
+      }
+      activeSseClients.clear();
 
       roomManager.close();
 
