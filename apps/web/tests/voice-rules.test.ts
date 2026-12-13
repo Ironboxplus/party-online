@@ -76,7 +76,7 @@ describe('LiveKit RTCConfiguration 构造', () => {
     });
     expect(buildLiveKitRtcConfig('direct', servers)).toEqual({
       iceTransportPolicy: 'all',
-      iceServers: [{ urls: 'stun:stun.example.org:3478' }],
+      iceServers: [{ urls: ['stun:stun.example.org:3478'] }],
     });
     expect(buildLiveKitRtcConfig('relay', servers)).toEqual({
       iceTransportPolicy: 'relay',
