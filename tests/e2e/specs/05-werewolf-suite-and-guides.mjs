@@ -149,7 +149,7 @@ async function verifyGuidesAndFivePlayerOneNight(browser) {
     await p4.page.getByTestId('room-chat-toggle').click();
 
     // 4. 非房主准备并由房主开局（5 人局含爪牙/酒鬼/失眠者/皮匠）
-    await Promise.all([p1, p2, p3, p4].map((p) => p.page.getByTestId('ready-btn').click()));
+    await Promise.all([p1, p2, p3, p4].map((p) => p.page.getByTestId('toggle-ready-btn').click()));
     await waitUntil(
       async () => !(await p0.page.getByTestId('start-game-btn').isDisabled()),
       { timeoutMs: 10_000, label: '5p one-night start button enabled' },
@@ -268,7 +268,7 @@ async function verifySixPlayerClassicWerewolf(browser) {
       await sheriffToggle.click();
     }
 
-    await Promise.all([p1, p2, p3, p4, p5].map((p) => p.page.getByTestId('ready-btn').click()));
+    await Promise.all([p1, p2, p3, p4, p5].map((p) => p.page.getByTestId('toggle-ready-btn').click()));
     await waitUntil(
       async () => !(await p0.page.getByTestId('start-game-btn').isDisabled()),
       { timeoutMs: 10_000, label: '6p classic start button enabled' },
