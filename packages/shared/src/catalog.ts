@@ -1,9 +1,10 @@
 /**
  * 联机平台多游戏清单与公共房间/成员领域模型。
  *
- * 严格平台边界：本文件不得包含任何具体游戏（如狼人杀）的私有字段或状态。
+ * 严格平台边界：本文件不得包含任何具体游戏（如狼人杀/间谍/画猜）的私有运行时状态。
  */
 
+import { DRAW_GUESS_META } from './draw-guess.js';
 import type {
   GameCatalogStatus,
   GameIntegrationMode,
@@ -12,8 +13,13 @@ import type {
   MediaPolicy,
   MediaPolicyReason,
 } from './plugin.js';
+import { SPYFALL_META } from './spyfall.js';
 
-export const PLAYABLE_GAME_IDS = ['one-night-werewolf'] as const;
+export const PLAYABLE_GAME_IDS = [
+  'one-night-werewolf',
+  'spyfall',
+  'draw-guess',
+] as const;
 export type PlayableGameId = (typeof PLAYABLE_GAME_IDS)[number];
 
 export type GameCatalogEntry = GamePluginMetadata;
@@ -83,30 +89,12 @@ export const PLANNED_GAME_CATALOG: readonly GameCatalogEntry[] = [
       dataChannel: true,
     },
   },
-  {
-    id: 'draw-and-guess',
-    name: '你画我猜（规划中）',
-    subtitle: '网页原生派对游戏 · 多人语音互动',
-    description:
-      '轻松有趣的轮流绘画与语音猜词聚会游戏，共用平台统一房间、重连恢复与低延迟语音层。',
-    status: 'planned',
-    integrationMode: 'web-native',
-    minPlayers: 3,
-    maxPlayers: 8,
-    recommendedPlayers: 4,
-    estimatedMinutes: 10,
-    supportsVoice: true,
-    mediaCapabilities: {
-      audio: true,
-      video: false,
-      screenShare: false,
-      dataChannel: false,
-    },
-  },
 ] as const;
 
 export const GAME_CATALOG: readonly GameCatalogEntry[] = [
   ONE_NIGHT_WEREWOLF_META,
+  SPYFALL_META,
+  DRAW_GUESS_META,
   ...PLANNED_GAME_CATALOG,
 ] as const;
 

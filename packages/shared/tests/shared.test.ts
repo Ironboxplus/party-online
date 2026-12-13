@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  DRAW_GUESS_CATEGORIES,
+  DRAW_GUESS_WORDS,
   ERROR_CODES,
   ERROR_MESSAGES,
   GAME_CATALOG,
@@ -8,11 +10,13 @@ import {
   NIGHT_PHASE_LABELS,
   PUBLIC_NIGHT_PHASE_ORDER,
   ROLE_DICTIONARY,
+  SPYFALL_LOCATIONS,
   STANDARD_THREE_PLAYER_DECK,
   V1_ROLE_IDS,
   clientEventSchema,
   createMediaPolicy,
   derivePublicNightSchedule,
+  drawStrokeSchema,
   findGameCatalogEntry,
   getErrorMessage,
   isPlayableGameId,
@@ -24,11 +28,15 @@ import {
 } from '../src/index.js';
 
 describe('GAME_CATALOG 多形态插件清单与 MediaPolicy', () => {
-  it('首版仅开放 one-night-werewolf，且清单覆盖全部 3 种游戏接入形态', () => {
+  it('内置开放 3 款可玩插件（狼人杀、谁是间谍、你画我猜），且清单覆盖全部 3 种游戏接入形态', () => {
     const playable = GAME_CATALOG.filter((item) => item.status === 'available');
-    expect(playable.map((item) => item.id)).toEqual(['one-night-werewolf']);
+    expect(playable.map((item) => item.id)).toEqual([
+      'one-night-werewolf',
+      'spyfall',
+      'draw-guess',
+    ]);
     const planned = GAME_CATALOG.filter((item) => item.status === 'planned');
-    expect(planned.length).toBeGreaterThanOrEqual(3);
+    expect(planned.length).toBeGreaterThanOrEqual(2);
 
     const modesPresent = new Set(GAME_CATALOG.map((item) => item.integrationMode));
     for (const mode of GAME_INTEGRATION_MODES) {
@@ -36,6 +44,8 @@ describe('GAME_CATALOG 多形态插件清单与 MediaPolicy', () => {
     }
 
     expect(isPlayableGameId('one-night-werewolf')).toBe(true);
+    expect(isPlayableGameId('spyfall')).toBe(true);
+    expect(isPlayableGameId('draw-guess')).toBe(true);
     expect(isPlayableGameId('noita-coop-mod')).toBe(false);
     expect(isPlayableGameId('remote-couch-stream')).toBe(false);
     expect(findGameCatalogEntry('one-night-werewolf')?.mediaCapabilities).toEqual({
@@ -44,6 +54,47 @@ describe('GAME_CATALOG 多形态插件清单与 MediaPolicy', () => {
       screenShare: false,
       dataChannel: false,
     });
+  });
+
+  it('谁是间谍 24 个中文场景与你画我猜 120+ 词库及笔迹 Schema 完整合法', () => {
+    expect(SPYFALL_LOCATIONS).toHaveLength(24);
+    const locIds = new Set(SPYFALL_LOCATIONS.map((l) => l.id));
+    expect(locIds.size).toBe(24);
+    for (const loc of SPYFALL_LOCATIONS) {
+      expect(loc.nameZh).toMatch(/[\u4e00-\u9fa5]/);
+      expect(loc.rolesZh.length).toBeGreaterThanOrEqual(6);
+      expect(new Set(loc.rolesZh).size).toBe(loc.rolesZh.length);
+    }
+
+    expect(DRAW_GUESS_WORDS.length).toBeGreaterThanOrEqual(120);
+    expect(new Set(DRAW_GUESS_WORDS.map((w) => w.text)).size).toBe(
+      DRAW_GUESS_WORDS.length,
+    );
+    for (const cat of DRAW_GUESS_CATEGORIES) {
+      expect(DRAW_GUESS_WORDS.some((w) => w.category === cat)).toBe(true);
+    }
+
+    expect(
+      drawStrokeSchema.safeParse({
+        id: 's-1',
+        tool: 'pen',
+        color: '#FF5500',
+        width: 4,
+        points: [
+          { x: 0.1, y: 0.2 },
+          { x: 0.5, y: 0.8 },
+        ],
+      }).success,
+    ).toBe(true);
+    expect(
+      drawStrokeSchema.safeParse({
+        id: 's-bad',
+        tool: 'pen',
+        color: 'red',
+        width: 4,
+        points: [{ x: 1.5, y: 0 }],
+      }).success,
+    ).toBe(false);
   });
 
   it('createMediaPolicy 精确汇总 canPublish 兼容字段与细粒度音视频权限', () => {

@@ -27,7 +27,7 @@
 | 服务端插件注册表 | `apps/server/src/platform/GamePluginRegistry.ts` | `GamePluginRegistry` |
 | 公共房间管理器（零游戏耦合） | `apps/server/src/platform/PlatformRoomManager.ts` | `PlatformRoomManager` |
 | LiveKit 实时音视频服务 | `apps/server/src/voice/LiveKitVoiceService.ts` | `LiveKitVoiceService`（`room-${roomCode}`、`canPublishSources`、服务端强制静轨） |
-| 官方内置插件参考实现 | `apps/server/src/plugins/one-night-werewolf/OneNightWerewolfPlugin.ts` | `createOneNightWerewolfPlugin` |
+| 官方内置插件参考实现 | `apps/server/src/plugins/one-night-werewolf/OneNightWerewolfPlugin.ts`、`apps/server/src/plugins/spyfall/SpyfallPlugin.ts`、`apps/server/src/plugins/draw-guess/DrawGuessPlugin.ts` | `createOneNightWerewolfPlugin`（3 人保密回合 + 服务端夜晚禁言）、`createSpyfallPlugin`（3–8 人语音审讯 + 猜地反杀）、`createDrawGuessPlugin`（2–8 人实时增量画板 + 防剧透竞速猜词） |
 
 ---
 

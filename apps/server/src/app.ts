@@ -26,7 +26,11 @@ import type { ServerTimingConfig } from './config.js';
 import type { GamePlugin } from './platform/GamePlugin.js';
 import { GamePluginRegistry } from './platform/GamePluginRegistry.js';
 import { PlatformRoomManager } from './platform/PlatformRoomManager.js';
+import { createDrawGuessPlugin } from './plugins/draw-guess/DrawGuessPlugin.js';
+import type { DrawGuessSessionOptions } from './plugins/draw-guess/DrawGuessSession.js';
 import { createOneNightWerewolfPlugin } from './plugins/one-night-werewolf/OneNightWerewolfPlugin.js';
+import { createSpyfallPlugin } from './plugins/spyfall/SpyfallPlugin.js';
+import type { SpyfallSessionOptions } from './plugins/spyfall/SpyfallSession.js';
 import {
   LiveKitVoiceService,
   loadVoiceConfigFromEnv,
@@ -42,9 +46,11 @@ export interface AppServerOptions {
   readonly pluginRegistry?: GamePluginRegistry;
   /** 便捷扩展：在默认插件基础上额外注册自定义游戏插件。 */
   readonly extraPlugins?: readonly GamePlugin[];
-  /** 兼容测试注入：传递给默认狼人杀插件的随机源与确定性发牌钩子。 */
+  /** 兼容测试注入：传递给默认内置插件的确定性钩子或短时长配置。 */
   readonly rng?: () => number;
   readonly fixedDealProvider?: () => readonly RoleId[] | undefined;
+  readonly spyfallOptions?: SpyfallSessionOptions;
+  readonly drawGuessOptions?: DrawGuessSessionOptions;
   readonly voiceConfig?: LiveKitVoiceConfig;
   readonly voiceService?: LiveKitVoiceService;
   /** WS 协议级 ping/pong 心跳间隔（ms）；传 0 关闭心跳。默认 15000ms。 */
@@ -73,6 +79,8 @@ export interface AppServerInstance {
 export function createDefaultPluginRegistry(options?: {
   readonly rng?: () => number;
   readonly fixedDealProvider?: () => readonly RoleId[] | undefined;
+  readonly spyfallOptions?: SpyfallSessionOptions;
+  readonly drawGuessOptions?: DrawGuessSessionOptions;
   readonly extraPlugins?: readonly GamePlugin[];
 }): GamePluginRegistry {
   const registry = new GamePluginRegistry();
@@ -82,9 +90,11 @@ export function createDefaultPluginRegistry(options?: {
       fixedDealProvider: options?.fixedDealProvider,
     }),
   );
+  registry.register(createSpyfallPlugin(options?.spyfallOptions));
+  registry.register(createDrawGuessPlugin(options?.drawGuessOptions));
   if (options?.extraPlugins) {
     for (const plugin of options.extraPlugins) {
-      registry.register(plugin);
+      registry.register(plugin, { replace: true });
     }
   }
   return registry;
@@ -98,6 +108,8 @@ export function createAppServer(
     createDefaultPluginRegistry({
       rng: options.rng,
       fixedDealProvider: options.fixedDealProvider,
+      spyfallOptions: options.spyfallOptions,
+      drawGuessOptions: options.drawGuessOptions,
       extraPlugins: options.extraPlugins,
     });
 
