@@ -166,7 +166,7 @@ describe('服务端错误文案呈现', () => {
 
   it('含桌游原词的狼人杀错误改为界面措辞', () => {
     const legacy = `不能投给中央${String.fromCodePoint(0x724c)}`;
-    expect(presentServerError('CANNOT_VOTE_CENTER', legacy)).toBe('不能投给中央封印，请选择一名玩家');
+    expect(presentServerError('CANNOT_VOTE_CENTER', legacy)).toBe('不能投给中央席，请选择一名玩家');
     expect(presentServerError('NOT_A_CODE', legacy)).toBe('操作未能完成，请重试');
   });
 });

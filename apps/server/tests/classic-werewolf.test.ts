@@ -306,7 +306,7 @@ describe('经典多夜狼人杀（classic-werewolf）6–12 人完整规则测�
     const chatEv = await players[0]!.client.waitFor<
       Extract<PlatformServerEvent, { event: 'room_chat_message' }>
     >((e) => e.event === 'room_chat_message');
-    expect(chatEv.message.content).toBe('好惨竟然奶穿了！');
+    expect(chatEv.message.content).toBe('好惨竟然奶穿了!');
 
     await players[6]!.client.close();
     const recon = await ClassicWsClient.connect(info.wsUrl);
@@ -323,7 +323,7 @@ describe('经典多夜狼人杀（classic-werewolf）6–12 人完整规则测�
     >((e) => e.event === 'room_joined');
     expect(reconJoined.snapshot.room.chatMessages).toHaveLength(1);
     expect(reconJoined.snapshot.room.chatMessages[0]?.content).toBe(
-      '好惨竟然奶穿了！',
+      '好惨竟然奶穿了!',
     );
   }, 15_000);
 
