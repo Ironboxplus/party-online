@@ -1,7 +1,7 @@
 /**
  * 「同游」权威 WebSocket 控制面客户端（与 React 无关，便于单测）。
  *
- * - 同源 /ws 连接（支持 ?ws= 覆盖），断线按 500ms → 1s → 2s → 4s → 8s 指数退避重连；
+ * - 同源 /ws 连接（?ws= 覆盖仅开发构建或同源时生效），断线按 500ms → 1s → 2s → 4s → 8s 指数退避重连；
  * - 连上后若 sessionStorage 存有凭证，自动 reconnect_room 恢复完整权威快照；
  * - 收到 session_replaced / 4001 关闭时停止重连；恢复凭证失效（ROOM_NOT_FOUND / RECONNECT_TOKEN_MISMATCH）时清理凭证回大厅；
  * - 每条命令生成唯一 commandId，追踪 inFlightCommandId 与 command_ack / command_error 回执；
@@ -76,11 +76,33 @@ export interface PlatformClientOptions {
 
 const OPEN = 1;
 
-export function resolveWsUrl(loc: Pick<Location, 'protocol' | 'host' | 'search'>): string {
-  const override = new URLSearchParams(loc.search).get('ws');
-  if (override) return override;
+export interface ResolveWsUrlOptions {
+  /** 是否允许 ?ws= 指向其它源（仅开发构建放开，生产构建传 false）。 */
+  readonly allowCrossOrigin: boolean;
+}
+
+/**
+ * 计算控制面 WebSocket 地址：默认同源 /ws。
+ * ?ws= 覆盖只接受 ws/wss 协议；生产构建下还必须与当前页面同源（https↔wss、http↔ws 且主机端口一致），
+ * 防止钓鱼链接把连接导向第三方服务器，进而截获 sessionStorage 中的恢复凭证。
+ */
+export function resolveWsUrl(
+  loc: Pick<Location, 'protocol' | 'host' | 'search'>,
+  options: ResolveWsUrlOptions,
+): string {
   const proto = loc.protocol === 'https:' ? 'wss:' : 'ws:';
-  return `${proto}//${loc.host}/ws`;
+  const sameOrigin = `${proto}//${loc.host}/ws`;
+  const override = new URLSearchParams(loc.search).get('ws');
+  if (!override) return sameOrigin;
+  let target: URL;
+  try {
+    target = new URL(override, sameOrigin);
+  } catch {
+    return sameOrigin;
+  }
+  if (target.protocol !== 'ws:' && target.protocol !== 'wss:') return sameOrigin;
+  if (!options.allowCrossOrigin && (target.protocol !== proto || target.host !== loc.host)) return sameOrigin;
+  return target.href;
 }
 
 function latestPolicy(a: MediaPolicy | null, b: MediaPolicy | null): MediaPolicy | null {
@@ -310,6 +332,8 @@ export class PlatformClient {
         return;
       }
       case 'voice_policy_updated': {
+        // 只接受当前房间的策略：离房 / 换房后迟到的旧房间事件不得改写本房发言权
+        if (!this.state.session || msg.roomCode !== this.state.session.roomCode) return;
         const { event: _e, roomCode: _r, ...policy } = msg;
         this.set({ voicePolicy: latestPolicy(this.state.voicePolicy, policy) });
         return;

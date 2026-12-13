@@ -27,7 +27,7 @@ export interface CanvasModel {
 
 export const EMPTY_CANVAS: CanvasModel = { turn: null, strokes: [], pending: [] };
 
-const sameTurn = (a: TurnRef | null, b: TurnRef | null) =>
+export const sameTurn = (a: TurnRef | null, b: TurnRef | null): boolean =>
   a !== null && b !== null && a.roundId === b.roundId && a.turnIndex === b.turnIndex;
 
 /** 新快照到达：权威笔迹整体替换，待确认层去掉已包含的笔迹；换回合时清空待确认层。 */

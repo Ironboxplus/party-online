@@ -20,6 +20,9 @@ import {
   findGameCatalogEntry,
   getErrorMessage,
   isPlayableGameId,
+  normalizeCompactAnswer,
+  normalizeComparableKey,
+  normalizeUserText,
   platformServerEventSchema,
   serverEventSchema,
   validateDeckConfig,
@@ -272,7 +275,7 @@ describe('Zod v4 协议 Schema 边界校验', () => {
     ).toBe(true);
   });
 
-  it('拒绝空白昵称、含混淆字符房间码与未知角色', () => {
+  it('拒绝空白昵称、纯隐形字符昵称、含混淆字符房间码与未知角色', () => {
     expect(
       clientEventSchema.safeParse({
         event: 'create_room',
@@ -280,6 +283,22 @@ describe('Zod v4 协议 Schema 边界校验', () => {
         nickname: '   ',
       }).success,
     ).toBe(false);
+
+    // 仅含零宽空格与 BiDi 覆盖符的伪装昵称必须被拒
+    expect(
+      clientEventSchema.safeParse({
+        event: 'create_room',
+        commandId: 'cmd-1b',
+        nickname: '\u200B\u202E\uFEFF',
+      }).success,
+    ).toBe(false);
+
+    // normalizeUserText 剥离零宽字符与 BiDi 控制符，防同名伪装与防剧透绕过
+    expect(normalizeUserText('  阿\u200B\u202E明  ')).toBe('阿明');
+    expect(normalizeComparableKey('阿\u200B明')).toBe(
+      normalizeComparableKey('阿明'),
+    );
+    expect(normalizeCompactAnswer('大\u200B 熊\u202E猫')).toBe('大熊猫');
 
     // 0/O/I/1 不在合法房间码字符集
     expect(

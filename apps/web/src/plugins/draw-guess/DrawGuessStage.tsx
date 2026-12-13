@@ -1,7 +1,8 @@
 // 插件 3：你画我猜。同游深色调 + 暖色画纸：状态条（阶段 / 画手 / 线索 / 倒计时）、
 // 实时矢量画板（抬手提交 draw_stroke，增量监听 plugin_event，重连按快照 strokes 完整重绘）、
-// 画手工具条、猜词输入与猜词流、积分榜，以及选词 / 揭晓 / 终局浮层。全部由 DrawGuessSnapshot 驱动。
-import { DRAW_GUESS_META, type DrawGuessSnapshot, type DrawPoint, type PublicRoomMeta } from '@online/shared';
+// 画手工具条、猜词输入与猜词流（快照基线 + guess_message 增量）、积分榜，以及选词 / 揭晓 / 终局浮层。
+// 全部由 DrawGuessSnapshot 与插件增量事件驱动。
+import { DRAW_GUESS_META, type DrawGuessFeedEntry, type DrawGuessSnapshot, type DrawPoint, type PublicRoomMeta } from '@online/shared';
 import { AnimatePresence, motion } from 'motion/react';
 import { Brush, Check, Eraser, Hourglass, Lightbulb, Paintbrush, RotateCcw, Send, Trash2, Trophy, Undo2 } from 'lucide-react';
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
@@ -15,12 +16,12 @@ import { cn } from '../../lib/utils';
 import type { GameStageProps } from '../types';
 import { splitPoints } from './canvas-model';
 import { DrawCanvas, type BrushSettings } from './DrawCanvas';
-import { useCanvasSync } from './useCanvasSync';
+import { useDrawGuessSync } from './useDrawGuessSync';
 import { DRAW_PALETTE, DRAW_WIDTHS, buildDrawGuessView, type DrawGuessView } from './view-model';
 
 export function DrawGuessStage({ snapshot, room, client, clockOffsetMs, busy, footerDock }: GameStageProps<DrawGuessSnapshot>) {
   const view = useMemo(() => buildDrawGuessView(snapshot, room), [snapshot, room]);
-  const { strokes, addLocalStroke } = useCanvasSync(client);
+  const { strokes, addLocalStroke, guesses } = useDrawGuessSync(client);
   const [brush, setBrush] = useState<BrushSettings>({ tool: 'pen', color: DRAW_PALETTE[0], width: DRAW_WIDTHS[1].width });
   const [rounds, setRounds] = useState(1);
   const now = useServerNow(clockOffsetMs);
@@ -91,7 +92,7 @@ export function DrawGuessStage({ snapshot, room, client, clockOffsetMs, busy, fo
 
           <aside className="flex min-w-0 flex-col gap-3">
             <GuessBox view={view} onSubmit={(text) => turnRef !== null && cmd('submit_guess', { ...turnRef, text }) !== null} />
-            <GuessFeed snapshot={snapshot} room={room} />
+            <GuessFeed entries={guesses} room={room} />
             <Leaderboard snapshot={snapshot} room={room} />
           </aside>
         </div>
@@ -364,9 +365,8 @@ function GuessBox({ view, onSubmit }: { view: DrawGuessView; onSubmit: (text: st
   );
 }
 
-function GuessFeed({ snapshot, room }: { snapshot: DrawGuessSnapshot; room: PublicRoomMeta }) {
+function GuessFeed({ entries, room }: { entries: readonly DrawGuessFeedEntry[]; room: PublicRoomMeta }) {
   const colorOf = (id: string | null) => tintOf(room.members.find((m) => m.playerId === id)?.colorIndex).color;
-  const entries = snapshot.recentGuesses;
   return (
     <section aria-label="猜词流" className="rounded-2xl bg-base-900/70 p-2.5 ring-1 ring-ivory-200/8">
       <div className="mb-1.5 text-[12px] text-ivory-200/60">猜词流</div>

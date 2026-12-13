@@ -17,6 +17,7 @@ coverage/
 *.log
 *.tsbuildinfo
 
-# OS / editor noise
+# OS / editor / tool noise
 .DS_Store
 Thumbs.db
+.playwright-mcp/

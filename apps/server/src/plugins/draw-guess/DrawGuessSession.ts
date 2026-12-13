@@ -19,6 +19,8 @@ import {
   ERROR_MESSAGES,
   createMediaPolicy,
   findDrawGuessWord,
+  normalizeCompactAnswer,
+  normalizeUserText,
   type DrawGuessFeedEntry,
   type DrawGuessPhase,
   type DrawGuessScoreEntry,
@@ -78,42 +80,41 @@ interface DrawGuessRoundState {
   readonly fixedWordQueue: string[];
 }
 
-function normalizeAnswerText(text: string): string {
-  return text.trim().replace(/\s+/g, '').toLowerCase();
-}
-
 function escapeRegExp(literal: string): string {
   return literal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 /**
- * 防剧透过滤：若未命中的猜测文本包含答案词（含去空格后包含），自动替换为星号。
+ * 防剧透过滤：先用 normalizeUserText 剥离零宽字符与 BiDi 控制符，
+ * 若未命中的猜测文本包含答案词（含去空格/去隐形字符后包含），自动替换为星号。
  */
 function sanitizeGuessAgainstSecret(
   rawText: string,
   secretWord: string,
 ): { text: string; masked: boolean } {
-  const normSecret = normalizeAnswerText(secretWord);
-  if (!normSecret) return { text: rawText, masked: false };
+  const cleanedText = normalizeUserText(rawText);
+  const cleanedSecret = normalizeUserText(secretWord);
+  const normSecret = normalizeCompactAnswer(secretWord);
+  if (!normSecret) return { text: cleanedText, masked: false };
 
-  const mask = '＊'.repeat(secretWord.length);
-  const directPattern = new RegExp(escapeRegExp(secretWord), 'gi');
-  if (directPattern.test(rawText)) {
+  const mask = '＊'.repeat(cleanedSecret.length);
+  const directPattern = new RegExp(escapeRegExp(cleanedSecret), 'gi');
+  if (directPattern.test(cleanedText)) {
     return {
-      text: rawText.replace(directPattern, mask),
+      text: cleanedText.replace(directPattern, mask),
       masked: true,
     };
   }
 
-  // 若玩家在答案字之间插入空格（如「大 熊 猫」）试图绕过过滤，直接打码提示
-  if (normalizeAnswerText(rawText).includes(normSecret)) {
+  // 若玩家在答案字之间插入空格或隐形字符（如「大 熊 猫」「大\u200B熊猫」）试图绕过过滤，直接打码
+  if (normalizeCompactAnswer(cleanedText).includes(normSecret)) {
     return {
       text: mask,
       masked: true,
     };
   }
 
-  return { text: rawText, masked: false };
+  return { text: cleanedText, masked: false };
 }
 
 export class DrawGuessSession {
@@ -402,6 +403,11 @@ export class DrawGuessSession {
     if (!check.ok) return check;
     const state = this.roundState!;
 
+    // 按 stroke.id 幂等去重，防止重传导致重复压入画布与重复广播
+    if (state.strokes.some((existing) => existing.id === stroke.id)) {
+      return { ok: true };
+    }
+
     if (state.strokes.length >= DRAW_MAX_STROKES_PER_TURN) {
       return {
         ok: false,
@@ -522,11 +528,20 @@ export class DrawGuessSession {
       };
     }
 
+    const cleanedGuess = normalizeUserText(rawText);
+    if (cleanedGuess.length === 0) {
+      return {
+        ok: false,
+        code: 'INVALID_MESSAGE',
+        messageZh: ERROR_MESSAGES.INVALID_MESSAGE,
+      };
+    }
+
     const now = Date.now();
     const nickname = this.memberNickname(playerId);
     const isCorrect =
-      normalizeAnswerText(rawText) ===
-      normalizeAnswerText(state.currentWord.text);
+      normalizeCompactAnswer(cleanedGuess) ===
+      normalizeCompactAnswer(state.currentWord.text);
 
     if (isCorrect) {
       const remainingMs = Math.max(0, (state.phaseEndsAt ?? now) - now);
@@ -591,9 +606,9 @@ export class DrawGuessSession {
       return { ok: true, messageZh: `恭喜猜中答案，获得 +${pointsAwarded} 分！` };
     }
 
-    // 未命中：对含答案子串的猜测文本自动打码防剧透
+    // 未命中：对含答案子串的猜测文本自动打码防剧透（仅增量广播 plugin_event，不重复放大重发全量 strokes 快照）
     const { text: safeText, masked } = sanitizeGuessAgainstSecret(
-      rawText,
+      cleanedGuess,
       state.currentWord.text,
     );
     const entry: DrawGuessFeedEntry = {
@@ -617,7 +632,6 @@ export class DrawGuessSession {
         entry,
       },
     });
-    this.host.broadcastSnapshots();
 
     return { ok: true, messageZh: masked ? '猜测包含敏感词已自动打码' : '已发送猜测' };
   }

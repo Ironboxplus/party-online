@@ -1,10 +1,11 @@
 // 「同游」平台壳层：权威 WebSocket 连接 + 大厅 / 恢复中 / 房间三态；
 // 房间内由 room.gameId 选择游戏舞台，LiveKit 语音与语音胶囊在壳层统一挂载。
+// 三个游戏舞台按需懒加载：大厅首屏只含壳层、大厅与快照守卫（守卫在各自 view-model 中，不牵连舞台分包）。
 import { findGameCatalogEntry, type PlayableGameId } from '@online/shared';
 import * as Dialog from '@radix-ui/react-dialog';
 import * as Tooltip from '@radix-ui/react-tooltip';
 import { Loader2, MonitorSmartphone } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { LobbyView } from './components/LobbyView';
 import { PlatformHeader } from './components/PlatformHeader';
 import { ToastProvider, useToast } from './components/Toast';
@@ -12,13 +13,15 @@ import { VoiceDock } from './components/VoiceDock';
 import { initialOf, tintOf } from './lib/player-colors';
 import { browserSessionStorage, loadNickname, saveNickname } from './net/credentials';
 import { usePlatformSocket, type PlatformSocket } from './net/usePlatformSocket';
-import { DrawGuessStage } from './plugins/draw-guess/DrawGuessStage';
-import { isDrawGuessSnapshot } from './plugins/draw-guess/useCanvasSync';
-import { SpyfallStage } from './plugins/spyfall/SpyfallStage';
+import { isDrawGuessSnapshot } from './plugins/draw-guess/view-model';
 import { isSpyfallSnapshot } from './plugins/spyfall/view-model';
 import type { GameStageProps } from './plugins/types';
-import { WerewolfStage, isWerewolfSnapshot } from './plugins/werewolf/WerewolfStage';
+import { isWerewolfSnapshot } from './plugins/werewolf/view-model';
 import { useLiveKitVoice } from './voice/useLiveKitVoice';
+
+const WerewolfStage = lazy(() => import('./plugins/werewolf/WerewolfStage').then((m) => ({ default: m.WerewolfStage })));
+const SpyfallStage = lazy(() => import('./plugins/spyfall/SpyfallStage').then((m) => ({ default: m.SpyfallStage })));
+const DrawGuessStage = lazy(() => import('./plugins/draw-guess/DrawGuessStage').then((m) => ({ default: m.DrawGuessStage })));
 
 export default function App() {
   return (
@@ -128,7 +131,20 @@ function RoomShell({ socket }: { socket: PlatformSocket }) {
         roundActive={game.phase !== 'LOBBY'}
         onLeave={() => client.leaveRoom()}
       />
-      <div className="relative min-h-0 flex-1">{stage}</div>
+      <div className="relative min-h-0 flex-1">
+        <Suspense fallback={<StageLoading />}>{stage}</Suspense>
+      </div>
+    </div>
+  );
+}
+
+function StageLoading() {
+  return (
+    <div className="grid h-full place-items-center">
+      <div className="flex items-center gap-2 text-[14px] text-ivory-200/80">
+        <Loader2 className="size-4 animate-spin" />
+        正在载入游戏…
+      </div>
     </div>
   );
 }

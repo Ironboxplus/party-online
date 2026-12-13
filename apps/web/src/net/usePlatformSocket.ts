@@ -20,7 +20,11 @@ function readInviteCode(search: string): string {
  */
 export function usePlatformSocket(): PlatformSocket {
   const client = useMemo(
-    () => new PlatformClient({ url: resolveWsUrl(window.location), storage: browserSessionStorage() }),
+    () =>
+      new PlatformClient({
+        url: resolveWsUrl(window.location, { allowCrossOrigin: import.meta.env.DEV }),
+        storage: browserSessionStorage(),
+      }),
     [],
   );
   useEffect(() => {

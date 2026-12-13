@@ -26,6 +26,13 @@ import {
 } from '@online/shared';
 import { initialOf, tintOf } from '../../lib/player-colors';
 
+// ------------------------------------------------------------------ 快照守卫
+
+/** 平台壳层据此选择舞台；放在视图模型里，壳层无需静态导入（懒加载的）舞台组件。 */
+export function isWerewolfSnapshot(game: { phase: string }, room: PublicRoomMeta): game is WerewolfSnapshot {
+  return room.gameId === 'one-night-werewolf' && 'publicNightSchedule' in game;
+}
+
 // ------------------------------------------------------------------ 名称
 
 export const CENTER_LABEL: Record<CenterSeatId, string> = {

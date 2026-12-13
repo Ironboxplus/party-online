@@ -1,7 +1,18 @@
 /**
  * 你画我猜：服务端权威 DrawGuessSnapshot → 界面视图（纯函数，单测覆盖）。
  */
-import { DRAW_GUESS_PHASE_LABELS, type DrawGuessPhase, type DrawGuessSnapshot, type PublicRoomMeta } from '@online/shared';
+import {
+  DRAW_GUESS_GAME_ID,
+  DRAW_GUESS_PHASE_LABELS,
+  type DrawGuessPhase,
+  type DrawGuessSnapshot,
+  type PublicRoomMeta,
+} from '@online/shared';
+
+/** 平台壳层据此选择舞台；放在视图模型里，壳层无需静态导入（懒加载的）舞台组件。 */
+export function isDrawGuessSnapshot(game: { phase: string }, room: PublicRoomMeta): game is DrawGuessSnapshot {
+  return room.gameId === DRAW_GUESS_GAME_ID && Array.isArray((game as { strokes?: unknown }).strokes);
+}
 
 export interface DrawGuessView {
   readonly phase: DrawGuessPhase;

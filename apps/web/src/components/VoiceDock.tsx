@@ -1,5 +1,6 @@
 // 右下角共享语音胶囊（移植自定稿原型 VoiceDock）：开闭麦 + 链路徽标；徽标点开真实音频诊断弹出层。
 // 三款游戏共用；数据全部来自 useLiveKitVoice（@online/webrtc 采集），缺测一律显示「—」。
+// 1Hz 统计只由打开的诊断弹出层经 useVoiceStats 订阅，胶囊本身与游戏舞台不随统计刷新重渲染。
 import * as Popover from '@radix-ui/react-popover';
 import { CONNECTION_ROUTE_LABELS_ZH, CONNECTION_ROUTES, type ConnectionRoute } from '@online/webrtc';
 import { motion } from 'motion/react';
@@ -11,6 +12,7 @@ import {
   Mic,
   MicOff,
   Moon,
+  RotateCw,
   Server,
   Sparkles,
   TriangleAlert,
@@ -22,6 +24,7 @@ import { useState, type ReactNode } from 'react';
 import { cn } from '../lib/utils';
 import type { LiveKitVoice } from '../voice/useLiveKitVoice';
 import type { DiagnosticsMeters } from '../voice/voice-stats';
+import { useVoiceStats } from '../voice/voice-stats-store';
 import { useToast } from './Toast';
 
 type LinkState = 'direct' | 'relay' | 'connecting' | 'off';
@@ -107,6 +110,18 @@ export function VoiceDock({ voice, meColor, meInitial }: VoiceDockProps) {
           </span>
         )}
       </button>
+      {voice.availability === 'error' && (
+        <button
+          type="button"
+          data-testid="voice-reconnect"
+          onClick={voice.reconnect}
+          aria-label="重新连接语音"
+          title="重新连接语音"
+          className="grid size-[40px] place-items-center rounded-full bg-bad/20 text-bad ring-1 ring-bad/40 transition active:scale-95"
+        >
+          <RotateCw className="size-[17px]" strokeWidth={2.4} />
+        </button>
+      )}
       {voice.audioBlocked && (
         <button
           type="button"
@@ -268,20 +283,32 @@ export function AudioDiagnosticsPopover({
     voice.availability === 'active' || voice.availability === 'checking'
       ? `${voice.summary.statusLabelZh} · ${voice.summary.muteLabelZh}`
       : (voice.availabilityZh ?? '语音未加入');
+  const stats = useVoiceStats(voice.statsStore);
   return (
     <div className="flex flex-col gap-2.5">
       <div className="flex items-center justify-between gap-2">
         <span className="text-[13px] font-bold">音频诊断</span>
         <span className="tabular truncate text-[11px] text-ivory-200/50">
-          采样 {voice.stats.sampleCount} · 重连 {voice.reconnectCount}
+          采样 {stats.sampleCount} · 音轨 {stats.streamCount} · 重连 {voice.reconnectCount}
         </span>
       </div>
       <div className="text-[12px] text-ivory-200/75">{statusLine}</div>
       {voice.micErrorZh && <div className="rounded-lg bg-warn/10 px-2 py-1 text-[12px] text-warn">{voice.micErrorZh}</div>}
+      {voice.availability === 'error' && (
+        <button
+          type="button"
+          data-testid="voice-reconnect-diag"
+          onClick={voice.reconnect}
+          className="flex h-9 items-center justify-center gap-1.5 rounded-xl bg-ivory-50 text-[13px] font-bold text-base-950 transition hover:brightness-95 active:scale-95"
+        >
+          <RotateCw className="size-4" strokeWidth={2.4} />
+          重新连接语音
+        </button>
+      )}
       <RouteDiagram link={link.state} meColor={meColor} meInitial={meInitial} />
       <div className="grid grid-cols-2 gap-2">
         {METERS.map((m) => (
-          <Meter key={m.key} spec={m} value={voice.stats.meters[m.key]} />
+          <Meter key={m.key} spec={m} value={stats.meters[m.key]} />
         ))}
       </div>
       <div className="flex items-center gap-2">

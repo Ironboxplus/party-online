@@ -315,4 +315,124 @@ describe('逐帧 WS 零泄露隐私审计', () => {
     );
     expect(p0VotingSnap.game.myVoteTargetSeatId).toBe('SEAT_1');
   });
+
+  it('P0-1 严格帧序列不可区分测试：非行动者收到的公开广播与快照序列（含 stateVersion 增量）在有人行动与无人行动两局完全一致', async () => {
+    async function recordVillagerFramesFromNightToDay(
+      deal: readonly RoleId[],
+      submitActions: boolean,
+    ) {
+      const srv = createAppServer({
+        port: 0,
+        heartbeatIntervalMs: 0,
+        timing: {
+          nightPhaseDurationMs: 110,
+          dayDurationMs: 5_000,
+          votingDurationMs: 5_000,
+          gcIntervalMs: 0,
+        },
+        fixedDealProvider: () => deal,
+      });
+      activeServers.push(srv);
+      const info = await srv.start();
+      const { players } = await setupThreePlayerRoom(info.wsUrl);
+      activeClients.push(...players.map((p) => p.client));
+
+      const startIdxP0 = players[0].client.frames.length;
+      players[0].client.send({ event: 'start_game', commandId: cmdId() });
+
+      if (submitActions) {
+        await Promise.all(
+          players.map((p) => p.client.waitForPhase('NIGHT', 'PHASE_SEER')),
+        );
+        const seerSnap = players[1].client.getLatestSnapshot()!;
+        players[1].client.send({
+          event: 'submit_night_action',
+          commandId: cmdId(),
+          roundId: seerSnap.game.roundId!,
+          phaseId: 'PHASE_SEER',
+          action: { actionType: 'VIEW_PLAYER_CARD', targetSeatId: 'SEAT_0' },
+        });
+
+        await Promise.all(
+          players.map((p) => p.client.waitForPhase('NIGHT', 'PHASE_ROBBER')),
+        );
+        const robberSnap = players[2].client.getLatestSnapshot()!;
+        players[2].client.send({
+          event: 'submit_night_action',
+          commandId: cmdId(),
+          roundId: robberSnap.game.roundId!,
+          phaseId: 'PHASE_ROBBER',
+          action: {
+            actionType: 'SWAP_WITH_PLAYER_THEN_PEEK',
+            targetSeatId: 'SEAT_0',
+          },
+        });
+      }
+
+      await players[0].client.waitForPhase('DAY');
+
+      // 仅抹去动态时间戳与随机标识，严格保留 stateVersion、事件顺序、字段结构与所有阶段字段
+      return players[0].client.frames
+        .slice(startIdxP0)
+        .filter((f) => f.event !== 'command_ack')
+        .map((f) => {
+          if (f.event === 'voice_policy_updated') {
+            return {
+              event: f.event,
+              canPublish: f.canPublish,
+              canPublishAudio: f.canPublishAudio,
+              reason: f.reason,
+            };
+          }
+          if (f.event === 'public_phase_changed') {
+            return {
+              event: f.event,
+              phase: f.phase,
+              nightPhaseId: f.nightPhaseId,
+              nightPhaseIndex: f.nightPhaseIndex,
+              durationMs:
+                f.phaseEndsAt !== null && f.phaseStartedAt !== null
+                  ? f.phaseEndsAt - f.phaseStartedAt
+                  : null,
+            };
+          }
+          if (f.event === 'room_snapshot') {
+            return {
+              event: f.event,
+              stateVersion: f.snapshot.stateVersion,
+              phase: f.snapshot.game.phase,
+              currentNightPhaseId: f.snapshot.game.currentNightPhaseId,
+              currentNightPhaseIndex: f.snapshot.game.currentNightPhaseIndex,
+              myInitialRole: f.snapshot.game.myInitialRole,
+              myActionWindow: f.snapshot.game.myActionWindow,
+              myPrivateKnowledgeCount:
+                f.snapshot.game.myPrivateKnowledge.length,
+            };
+          }
+          return { event: f.event };
+        });
+    }
+
+    // 局 A：P0=VILLAGER, P1=SEER, P2=ROBBER，且预言家与强盗都在夜晚提交了行动
+    const seqWithActions = await recordVillagerFramesFromNightToDay(
+      ['VILLAGER', 'SEER', 'ROBBER', 'WEREWOLF', 'WEREWOLF', 'TROUBLEMAKER'],
+      true,
+    );
+
+    // 局 B：P0=VILLAGER, P1=WEREWOLF, P2=WEREWOLF，但本局预言家与强盗均在中央且无人提交任何行动
+    const seqWithoutActions = await recordVillagerFramesFromNightToDay(
+      ['VILLAGER', 'WEREWOLF', 'WEREWOLF', 'SEER', 'ROBBER', 'TROUBLEMAKER'],
+      false,
+    );
+
+    // 断言 P0 收到的完整帧序列与每一个 stateVersion 严格完全一致（零侧信道泄露！）
+    expect(seqWithActions).toEqual(seqWithoutActions);
+    const versions = seqWithActions
+      .filter((f) => f.event === 'room_snapshot')
+      .map((f) => (f as { stateVersion: number }).stateVersion);
+    // 严格 +1 连续单调递增，无任何因他人行动造成的跳号 (+2)
+    for (let i = 1; i < versions.length; i++) {
+      expect(versions[i]! - versions[i - 1]!).toBe(1);
+    }
+  });
 });

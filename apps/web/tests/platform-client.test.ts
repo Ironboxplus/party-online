@@ -1,60 +1,15 @@
+import { platformServerEventSchema } from '@online/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { loadSession, saveSession, type KeyValueStorage } from '../src/net/credentials';
-import { PlatformClient, RECONNECT_BACKOFF_MS, resolveWsUrl, type WebSocketLike } from '../src/net/platform-client';
+import { loadSession, saveSession } from '../src/net/credentials';
+import { RECONNECT_BACKOFF_MS, resolveWsUrl } from '../src/net/platform-client';
 import { presentServerError } from '../src/net/server-text';
-import { P0, drawGuessSnapshot, room } from './fixtures';
-
-class FakeSocket implements WebSocketLike {
-  readyState = 0;
-  onopen: WebSocketLike['onopen'] = null;
-  onclose: WebSocketLike['onclose'] = null;
-  onmessage: WebSocketLike['onmessage'] = null;
-  onerror: WebSocketLike['onerror'] = null;
-  readonly sent: Record<string, unknown>[] = [];
-  send(data: string) {
-    this.sent.push(JSON.parse(data) as Record<string, unknown>);
-  }
-  close() {
-    this.readyState = 3;
-  }
-  open() {
-    this.readyState = 1;
-    this.onopen?.({});
-  }
-  drop(code = 1006) {
-    this.readyState = 3;
-    this.onclose?.({ code });
-  }
-  receive(msg: unknown) {
-    this.onmessage?.({ data: JSON.stringify(msg) });
-  }
-  last(event: string) {
-    return [...this.sent].reverse().find((m) => m.event === event);
-  }
-}
-
-function memoryStorage(): KeyValueStorage {
-  const m = new Map<string, string>();
-  return { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => void m.set(k, v), removeItem: (k) => void m.delete(k) };
-}
+import { createTestClient, memoryStorage } from './fake-socket';
+import { OPEN_POLICY, P0, drawGuessSnapshot, room } from './fixtures';
 
 const TOKEN = 'recovery-token-0123456789';
 const snapshotOf = (stateVersion: number, game = drawGuessSnapshot()) => ({ stateVersion, serverTime: 1, room: room('draw-guess'), game });
 
-function setup(storage = memoryStorage()) {
-  const sockets: FakeSocket[] = [];
-  const client = new PlatformClient({
-    url: 'ws://test/ws',
-    storage,
-    createSocket: () => {
-      const s = new FakeSocket();
-      sockets.push(s);
-      return s;
-    },
-    now: () => 1_000,
-  });
-  return { client, sockets, storage };
-}
+const setup = createTestClient;
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
@@ -154,9 +109,53 @@ describe('平台控制面客户端', () => {
     expect(client.getState().inFlightCommandId).toBeNull();
   });
 
-  it('?ws= 覆盖连接地址，https 页面使用 wss', () => {
-    expect(resolveWsUrl({ protocol: 'https:', host: 'example.test', search: '' })).toBe('wss://example.test/ws');
-    expect(resolveWsUrl({ protocol: 'http:', host: 'h', search: '?ws=ws://other/ws' })).toBe('ws://other/ws');
+  it('默认同源 /ws，https 页面使用 wss', () => {
+    const prod = { allowCrossOrigin: false };
+    expect(resolveWsUrl({ protocol: 'https:', host: 'example.test', search: '' }, prod)).toBe('wss://example.test/ws');
+    expect(resolveWsUrl({ protocol: 'http:', host: 'h:5173', search: '' }, prod)).toBe('ws://h:5173/ws');
+  });
+
+  it('生产构建拒绝异源 ?ws= 覆盖（防钓鱼链接截获恢复凭证），只接受同源覆盖', () => {
+    const prod = { allowCrossOrigin: false };
+    const page = { protocol: 'https:', host: 'game.test' } as const;
+    expect(resolveWsUrl({ ...page, search: '?ws=wss://evil.test/ws' }, prod)).toBe('wss://game.test/ws');
+    // 同主机不同端口 / 降级到明文 ws 也算异源
+    expect(resolveWsUrl({ ...page, search: '?ws=wss://game.test:8443/ws' }, prod)).toBe('wss://game.test/ws');
+    expect(resolveWsUrl({ ...page, search: '?ws=ws://game.test/ws' }, prod)).toBe('wss://game.test/ws');
+    // 非 WebSocket 协议与无法解析的地址一律回退
+    expect(resolveWsUrl({ ...page, search: '?ws=javascript:alert(1)' }, prod)).toBe('wss://game.test/ws');
+    expect(resolveWsUrl({ ...page, search: '?ws=' + encodeURIComponent('wss://[bad') }, prod)).toBe('wss://game.test/ws');
+    // 同源覆盖（含相对路径）生效
+    expect(resolveWsUrl({ ...page, search: '?ws=wss://game.test/ws2' }, prod)).toBe('wss://game.test/ws2');
+    expect(resolveWsUrl({ ...page, search: '?ws=/alt/ws' }, prod)).toBe('wss://game.test/alt/ws');
+  });
+
+  it('开发构建允许 ?ws= 指向其它源', () => {
+    expect(resolveWsUrl({ protocol: 'http:', host: 'h', search: '?ws=ws://other/ws' }, { allowCrossOrigin: true })).toBe('ws://other/ws');
+  });
+
+  it('丢弃非当前房间的 voice_policy_updated（离房 / 换房后的迟到事件不改写发言权）', () => {
+    const { client, sockets } = setup();
+    client.start();
+    sockets[0]!.open();
+    // 尚未进房：任何房间的策略都不接受
+    sockets[0]!.receive({ event: 'voice_policy_updated', roomCode: 'AB23', ...OPEN_POLICY, canPublishAudio: false, updatedAt: 50 });
+    expect(client.getState().voicePolicy).toBeNull();
+
+    client.joinRoom('AB23', '甲');
+    const cmd = sockets[0]!.last('join_room')!;
+    sockets[0]!.receive({ event: 'room_joined', commandId: cmd.commandId, roomCode: 'AB23', playerId: P0, recoveryToken: TOKEN, snapshot: snapshotOf(1) });
+    expect(client.getState().voicePolicy?.canPublishAudio).toBe(true);
+
+    // 旧房间 ZZ99 的夜晚禁言迟到（时间戳更新也不行）
+    const stale = { event: 'voice_policy_updated', roomCode: 'ZZ99', ...OPEN_POLICY, canPublishAudio: false, reason: 'NIGHT_MUTE', updatedAt: 99 };
+    expect(platformServerEventSchema.safeParse(stale).success).toBe(true); // 确保是因房间不符被丢弃，而非载荷非法
+    sockets[0]!.receive(stale);
+    expect(client.getState().voicePolicy?.canPublishAudio).toBe(true);
+
+    // 当前房间的策略照常生效
+    sockets[0]!.receive({ event: 'voice_policy_updated', roomCode: 'AB23', ...OPEN_POLICY, canPublishAudio: false, reason: 'NIGHT_MUTE', updatedAt: 99 });
+    expect(client.getState().voicePolicy).toMatchObject({ canPublishAudio: false, updatedAt: 99 });
   });
 });
 

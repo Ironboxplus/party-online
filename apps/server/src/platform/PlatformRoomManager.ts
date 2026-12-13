@@ -1,13 +1,15 @@
 /**
- * 联机平台公共房间与成员管理层（完全插件化、高内聚低耦合）。
+ * 联机平台公共房间与成员管理层（完全插件化、高内聚低耦合、进程级容错）。
  *
- * 严格解耦设计：
- * - 零引用具体游戏引擎（如狼人杀），全部通过 GamePluginRegistry + GamePlugin SPI 驱动；
- * - 房间人数上限、阶段判断、命令处理、快照投影与实时音视频权限策略均由插件元信息与会话实例决定；
- * - 同名不可接管离线座位，重连强制验证 roomCode + playerId + recoveryToken；
- * - 单连接顶替先摘旧索引再 close(4001)，handleDisconnect 校验 exact socket 引用消除离线竞态；
- * - 房主断线不暂停对局，超时顺延房主；
- * - 完整 GC 与 close() 清理全部定时器，零句柄泄漏。
+ * 严格安全与解耦设计：
+ * - 零引用具体游戏引擎，全部通过 GamePluginRegistry + GamePlugin SPI 驱动；
+ * - 按接收方成员独立递增 `member.stateVersion`，彻底杜绝共享版本号侧信道泄露夜晚行动；
+ * - 统一 `attachSocket` 入口：切换房间/角色前必走完整旧连接下线，彻底消除幽灵成员与跨房串流；
+ * - 幂等缓存按 `playerId` 分桶（每人 128 条），防止高频画板笔迹挤出其他玩家的幂等记录；
+ * - 昵称经 `normalizeUserText` / `normalizeComparableKey` 清洗，免疫零宽与 BiDi 控制符绕过；
+ * - `maxRooms` 房间容量上限（默认 500）防内存 DoS；
+ * - 全量 `try/catch` 进程级异常隔离：单个故障插件返回中文 `INTERNAL_ERROR`，绝不拖垮其他房间与进程；
+ * - 暴露 `getRoomMediaPolicyForParticipant` 供 LiveKit Webhook 在 `participant_joined` 补齐禁言。
  */
 
 import crypto from 'node:crypto';
@@ -15,6 +17,8 @@ import WebSocket from 'ws';
 import {
   ERROR_MESSAGES,
   clientEventSchema,
+  normalizeComparableKey,
+  normalizeUserText,
   type ClientEvent,
   type ErrorCode,
   type GenericRoomSnapshot,
@@ -36,7 +40,8 @@ import type {
 import type { GamePluginRegistry } from './GamePluginRegistry.js';
 
 const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-const MAX_COMMAND_CACHE_PER_ROOM = 512;
+const DEFAULT_MAX_ROOMS = 500;
+const MAX_COMMAND_CACHE_PER_PLAYER = 128;
 
 interface PublicMember {
   readonly playerId: string;
@@ -49,6 +54,8 @@ interface PublicMember {
   readonly joinedAt: number;
   voiceMutedByUser: boolean;
   readonly colorIndex: number;
+  /** 按接收方成员各自单调递增的快照版本号，彻底消除夜晚私发快照引发的版本号侧信道泄露。 */
+  stateVersion: number;
 }
 
 type CachedCommandResult =
@@ -61,11 +68,11 @@ interface PublicRoom {
   readonly plugin: GamePlugin;
   hostPlayerId: string;
   readonly members: Map<string, PublicMember>;
-  stateVersion: number;
   readonly createdAt: number;
   lastActivityAt: number;
   mediaPolicy: MediaPolicy;
-  readonly commandAcks: Map<string, CachedCommandResult>;
+  /** 按成员 playerId 分桶的命令幂等缓存，避免高频画手把其他玩家的 commandId 挤出缓存。 */
+  readonly commandAcksByPlayer: Map<string, Map<string, CachedCommandResult>>;
   hostDisconnectTimer: ReturnType<typeof setTimeout> | null;
   readonly session: GamePluginSession;
 }
@@ -79,6 +86,8 @@ export interface PlatformRoomManagerOptions {
   readonly pluginRegistry: GamePluginRegistry;
   readonly timing?: Partial<ServerTimingConfig>;
   readonly voiceService?: LiveKitVoiceService;
+  /** 单进程允许同时存在的最大房间数（默认 500），超限返回 SERVER_BUSY。 */
+  readonly maxRooms?: number;
 }
 
 export type VoiceCredentialVerificationResult =
@@ -96,10 +105,6 @@ export type VoiceCredentialVerificationResult =
       readonly code: ErrorCode;
       readonly messageZh: string;
     };
-
-function normalizeNickname(nickname: string): string {
-  return nickname.trim().toLowerCase();
-}
 
 function generateRecoveryToken(): string {
   return crypto.randomBytes(24).toString('base64url');
@@ -153,6 +158,7 @@ export class PlatformRoomManager {
   private readonly pluginRegistry: GamePluginRegistry;
   private readonly timing: ServerTimingConfig;
   private readonly voiceService?: LiveKitVoiceService;
+  private readonly maxRooms: number;
   private gcTimer: ReturnType<typeof setInterval> | null = null;
   private closed = false;
 
@@ -160,88 +166,112 @@ export class PlatformRoomManager {
     this.pluginRegistry = options.pluginRegistry;
     this.timing = resolveTimingConfig(options.timing);
     this.voiceService = options.voiceService;
+    this.maxRooms =
+      options.maxRooms !== undefined && options.maxRooms >= 1
+        ? Math.trunc(options.maxRooms)
+        : DEFAULT_MAX_ROOMS;
 
     if (this.timing.gcIntervalMs > 0) {
       this.gcTimer = setInterval(() => {
-        this.collectIdleRooms();
+        try {
+          this.collectIdleRooms();
+        } catch {
+          // 隔离后台定时 GC 异常，绝不拖垮主进程
+        }
       }, this.timing.gcIntervalMs);
       this.gcTimer.unref();
     }
   }
 
   /**
-   * 处理单条原始 WebSocket 文本消息（严格 Zod 运行时校验，绝不强转类型）。
+   * 处理单条原始 WebSocket 文本消息（严格 Zod 运行时校验 + 进程级异常隔离）。
    */
   handleRawMessage(ws: WebSocket, raw: string): void {
     if (this.closed) return;
 
-    let parsedJson: unknown;
+    let rawCommandId: string | undefined;
     try {
-      parsedJson = JSON.parse(raw);
+      let parsedJson: unknown;
+      try {
+        parsedJson = JSON.parse(raw);
+      } catch {
+        this.sendEvent(ws, {
+          event: 'command_error',
+          code: 'INVALID_MESSAGE',
+          messageZh: ERROR_MESSAGES.INVALID_MESSAGE,
+        });
+        return;
+      }
+
+      const rawObj =
+        typeof parsedJson === 'object' && parsedJson !== null
+          ? (parsedJson as Record<string, unknown>)
+          : null;
+      rawCommandId =
+        typeof rawObj?.commandId === 'string' &&
+        rawObj.commandId.trim().length > 0
+          ? rawObj.commandId.trim()
+          : undefined;
+
+      const validated = clientEventSchema.safeParse(parsedJson);
+      if (!validated.success) {
+        const hasNicknameIssue = validated.error.issues.some((i) =>
+          i.path.includes('nickname'),
+        );
+        const code: ErrorCode = hasNicknameIssue
+          ? 'NICKNAME_INVALID'
+          : 'INVALID_MESSAGE';
+        this.sendEvent(ws, {
+          event: 'command_error',
+          commandId: rawCommandId,
+          code,
+          messageZh: ERROR_MESSAGES[code],
+        });
+        return;
+      }
+
+      this.dispatchEvent(ws, validated.data);
     } catch {
-      this.sendEvent(ws, {
-        event: 'command_error',
-        code: 'INVALID_MESSAGE',
-        messageZh: ERROR_MESSAGES.INVALID_MESSAGE,
-      });
-      return;
-    }
-
-    const rawObj =
-      typeof parsedJson === 'object' && parsedJson !== null
-        ? (parsedJson as Record<string, unknown>)
-        : null;
-    const rawCommandId =
-      typeof rawObj?.commandId === 'string' && rawObj.commandId.trim().length > 0
-        ? rawObj.commandId.trim()
-        : undefined;
-
-    const validated = clientEventSchema.safeParse(parsedJson);
-    if (!validated.success) {
-      const hasNicknameIssue = validated.error.issues.some((i) =>
-        i.path.includes('nickname'),
-      );
-      const code: ErrorCode = hasNicknameIssue
-        ? 'NICKNAME_INVALID'
-        : 'INVALID_MESSAGE';
+      // 进程级异常隔离：任意插件或运行时异常仅向当前连接返回中文 INTERNAL_ERROR
       this.sendEvent(ws, {
         event: 'command_error',
         commandId: rawCommandId,
-        code,
-        messageZh: ERROR_MESSAGES[code],
+        code: 'INTERNAL_ERROR',
+        messageZh: ERROR_MESSAGES.INTERNAL_ERROR,
       });
-      return;
     }
-
-    this.dispatchEvent(ws, validated.data);
   }
 
   /**
    * 处理 WebSocket 断开：仅当断开的是该玩家当前注册的 exact socket 引用时才标离线。
    */
   handleDisconnect(ws: WebSocket): void {
-    const ref = this.socketIndex.get(ws);
-    if (!ref) return;
-    this.socketIndex.delete(ws);
+    try {
+      const ref = this.socketIndex.get(ws);
+      if (!ref) return;
+      this.socketIndex.delete(ws);
 
-    if (this.memberSockets.get(ref.playerId) !== ws) {
-      return;
-    }
-    this.memberSockets.delete(ref.playerId);
+      if (this.memberSockets.get(ref.playerId) !== ws) {
+        return;
+      }
+      this.memberSockets.delete(ref.playerId);
 
-    const room = this.rooms.get(ref.roomCode);
-    if (!room) return;
+      const room = this.rooms.get(ref.roomCode);
+      if (!room) return;
 
-    const member = room.members.get(ref.playerId);
-    if (!member) return;
+      const member = room.members.get(ref.playerId);
+      if (!member) return;
 
-    member.isConnected = false;
-    room.lastActivityAt = Date.now();
-    this.bumpVersionAndBroadcast(room);
+      member.isConnected = false;
+      room.lastActivityAt = Date.now();
+      this.broadcastSnapshotsToRoom(room);
 
-    // 房主断线绝不暂停对局，仅在超过宽限期后顺延房主给最早入房的在线成员
-    if (member.isHost && room.members.size > 1) {
-      this.scheduleHostPromotion(room, member.playerId);
+      // 房主断线绝不暂停对局，仅在超过宽限期后顺延房主给最早入房的在线成员
+      if (member.isHost && room.members.size > 1) {
+        this.scheduleHostPromotion(room, member.playerId);
+      }
+    } catch {
+      // 隔离断线清理异常，确保连接关闭流程不影响其他房间
     }
   }
 
@@ -280,6 +310,25 @@ export class PlatformRoomManager {
       playerId: member.playerId,
       nickname: member.nickname,
       canPublish: room.mediaPolicy.canPublish,
+      mediaPolicy: { ...room.mediaPolicy },
+    };
+  }
+
+  /**
+   * 供 LiveKit Webhook (`participant_joined`) 反查房间与最新权威媒体策略，
+   * 确保携带旧白天令牌在夜晚入房的参与者立刻被服务端强制补齐禁言。
+   */
+  getRoomMediaPolicyForParticipant(
+    rawRoomCode: string,
+    playerId: string,
+  ): { readonly roomCode: string; readonly mediaPolicy: MediaPolicy } | null {
+    const roomCode = rawRoomCode.trim().toUpperCase();
+    const room = this.rooms.get(roomCode);
+    if (!room || !room.members.has(playerId)) {
+      return null;
+    }
+    return {
+      roomCode: room.roomCode,
       mediaPolicy: { ...room.mediaPolicy },
     };
   }
@@ -342,30 +391,82 @@ export class PlatformRoomManager {
     }
   }
 
+  /**
+   * 统一连接归属入口：
+   * 1. 若当前 ws 已绑定至其他房间或其他成员，先完整执行 handleDisconnect(ws)（标旧成员离线、触发房主顺延、清理旧映射），杜绝幽灵成员与跨房串流；
+   * 2. 若目标 playerId 已有旧连接，先摘旧 socket 索引再发送 session_replaced 并 close(4001)。
+   */
+  private attachSocket(
+    ws: WebSocket,
+    roomCode: string,
+    playerId: string,
+  ): void {
+    const existingRef = this.socketIndex.get(ws);
+    if (
+      existingRef &&
+      (existingRef.roomCode !== roomCode || existingRef.playerId !== playerId)
+    ) {
+      this.handleDisconnect(ws);
+    }
+
+    const oldWs = this.memberSockets.get(playerId);
+    if (oldWs && oldWs !== ws) {
+      this.socketIndex.delete(oldWs);
+      this.sendEvent(oldWs, {
+        event: 'session_replaced',
+        messageZh: '你的账号已在另一处连接恢复，当前旧连接已断开',
+      });
+      try {
+        oldWs.close(4001, 'REPLACED_BY_NEW_SESSION');
+      } catch {
+        // ignore close errors on already-closing sockets
+      }
+    }
+
+    this.memberSockets.set(playerId, ws);
+    this.socketIndex.set(ws, { roomCode, playerId });
+  }
+
   private handleCreateRoom(
     ws: WebSocket,
     commandId: string,
     gameId: string,
-    nickname: string,
+    rawNickname: string,
   ): void {
+    const nickname = normalizeUserText(rawNickname);
+    if (nickname.length === 0 || nickname.length > 16) {
+      this.sendEvent(ws, {
+        event: 'command_error',
+        commandId,
+        code: 'NICKNAME_INVALID',
+        messageZh: ERROR_MESSAGES.NICKNAME_INVALID,
+      });
+      return;
+    }
+
     // 同一连接重复提交相同 commandId 幂等返回
     const existingRef = this.socketIndex.get(ws);
     if (existingRef) {
       const existingRoom = this.rooms.get(existingRef.roomCode);
       const existingMember = existingRoom?.members.get(existingRef.playerId);
-      const cacheKey = `${existingRef.playerId}:${commandId}`;
-      if (existingRoom && existingMember && existingRoom.commandAcks.has(cacheKey)) {
+      if (
+        existingRoom &&
+        existingMember &&
+        this.getCachedCommandResult(existingRoom, existingRef.playerId, commandId)
+      ) {
         this.sendEvent(ws, {
           event: 'room_joined',
           commandId,
           roomCode: existingRoom.roomCode,
           playerId: existingMember.playerId,
           recoveryToken: existingMember.recoveryToken,
-          snapshot: this.projectRoomSnapshot(existingRoom, existingMember.playerId),
+          snapshot: this.projectRoomSnapshot(
+            existingRoom,
+            existingMember.playerId,
+          ),
         });
         return;
       }
-      this.detachSocketSilently(ws);
     }
 
     const plugin = this.pluginRegistry.get(gameId);
@@ -379,6 +480,16 @@ export class PlatformRoomManager {
       return;
     }
 
+    if (this.rooms.size >= this.maxRooms) {
+      this.sendEvent(ws, {
+        event: 'command_error',
+        commandId,
+        code: 'SERVER_BUSY',
+        messageZh: ERROR_MESSAGES.SERVER_BUSY,
+      });
+      return;
+    }
+
     const now = Date.now();
     const roomCode = this.allocateRoomCode();
     const playerId = crypto.randomUUID();
@@ -387,7 +498,7 @@ export class PlatformRoomManager {
     const hostMember: PublicMember = {
       playerId,
       nickname,
-      normalizedNickname: normalizeNickname(nickname),
+      normalizedNickname: normalizeComparableKey(nickname),
       recoveryToken,
       isHost: true,
       isConnected: true,
@@ -395,6 +506,7 @@ export class PlatformRoomManager {
       joinedAt: now,
       voiceMutedByUser: false,
       colorIndex: 0,
+      stateVersion: 0,
     };
 
     const members = new Map<string, PublicMember>([[playerId, hostMember]]);
@@ -426,11 +538,11 @@ export class PlatformRoomManager {
         this.broadcastToRoom(roomRef, event);
       },
       sendSnapshotToPlayer: (targetPlayerId) => {
-        roomRef.stateVersion += 1;
+        // 仅递增并推送给目标接收者，绝不触动房间其他成员的 stateVersion
         this.sendSnapshotToPlayer(roomRef, targetPlayerId);
       },
       broadcastSnapshots: () => {
-        this.bumpVersionAndBroadcast(roomRef);
+        this.broadcastSnapshotsToRoom(roomRef);
       },
     };
 
@@ -442,17 +554,17 @@ export class PlatformRoomManager {
       plugin,
       hostPlayerId: playerId,
       members,
-      stateVersion: 1,
       createdAt: now,
       lastActivityAt: now,
       mediaPolicy: { ...session.getMediaPolicy() },
-      commandAcks: new Map<string, CachedCommandResult>(),
+      commandAcksByPlayer: new Map<string, Map<string, CachedCommandResult>>(),
       hostDisconnectTimer: null,
       session,
     };
 
+    // 通过统一 attachSocket 自动先断开旧房连接再绑定新房，根治幽灵成员与跨房串流
+    this.attachSocket(ws, roomCode, playerId);
     this.rooms.set(roomCode, roomRef);
-    this.bindSocket(roomCode, playerId, ws);
     this.cacheCommandResult(roomRef, playerId, commandId, { ok: true });
 
     this.sendEvent(ws, {
@@ -469,8 +581,19 @@ export class PlatformRoomManager {
     ws: WebSocket,
     commandId: string,
     roomCode: string,
-    nickname: string,
+    rawNickname: string,
   ): void {
+    const nickname = normalizeUserText(rawNickname);
+    if (nickname.length === 0 || nickname.length > 16) {
+      this.sendEvent(ws, {
+        event: 'command_error',
+        commandId,
+        code: 'NICKNAME_INVALID',
+        messageZh: ERROR_MESSAGES.NICKNAME_INVALID,
+      });
+      return;
+    }
+
     const room = this.rooms.get(roomCode);
     if (!room) {
       this.sendEvent(ws, {
@@ -487,7 +610,7 @@ export class PlatformRoomManager {
       const existingMember = room.members.get(existingRef.playerId);
       if (
         existingMember &&
-        room.commandAcks.has(`${existingRef.playerId}:${commandId}`)
+        this.getCachedCommandResult(room, existingRef.playerId, commandId)
       ) {
         this.sendEvent(ws, {
           event: 'room_joined',
@@ -501,8 +624,8 @@ export class PlatformRoomManager {
       }
     }
 
-    // 严格禁止同名接管（无论该昵称对应玩家当前在线还是离线）
-    const norm = normalizeNickname(nickname);
+    // 严格禁止同名接管（免疫零宽/BiDi 隐形字符伪装，且无论原玩家在线或离线）
+    const norm = normalizeComparableKey(nickname);
     for (const member of room.members.values()) {
       if (member.normalizedNickname === norm) {
         this.sendEvent(ws, {
@@ -551,13 +674,14 @@ export class PlatformRoomManager {
       joinedAt: now,
       voiceMutedByUser: false,
       colorIndex,
+      stateVersion: 0,
     };
 
+    // 通过统一 attachSocket 自动先断开该 ws 可能绑定的旧房连接，再绑定新房成员
+    this.attachSocket(ws, roomCode, playerId);
     room.members.set(playerId, member);
     room.lastActivityAt = now;
-    room.stateVersion += 1;
 
-    this.bindSocket(roomCode, playerId, ws);
     this.cacheCommandResult(room, playerId, commandId, { ok: true });
     room.session.onMemberJoined?.(playerId);
 
@@ -606,25 +730,10 @@ export class PlatformRoomManager {
       return;
     }
 
-    // 单连接顶替：先摘除旧 socket 索引再关闭，彻底杜绝旧 socket 延迟断线误标离线
-    const oldWs = this.memberSockets.get(playerId);
-    if (oldWs && oldWs !== ws) {
-      this.socketIndex.delete(oldWs);
-      this.sendEvent(oldWs, {
-        event: 'session_replaced',
-        messageZh: '你的账号已在另一处连接恢复，当前旧连接已断开',
-      });
-      try {
-        oldWs.close(4001, 'REPLACED_BY_NEW_SESSION');
-      } catch {
-        // ignore close errors on already-closing sockets
-      }
-    }
-
-    this.bindSocket(roomCode, playerId, ws);
+    // 统一 attachSocket：若 ws 来自旧房先干净下线；若 playerId 存在旧连接先摘索引再 close(4001)
+    this.attachSocket(ws, roomCode, playerId);
     member.isConnected = true;
     room.lastActivityAt = Date.now();
-    room.stateVersion += 1;
 
     if (member.isHost && room.hostDisconnectTimer !== null) {
       clearTimeout(room.hostDisconnectTimer);
@@ -690,6 +799,7 @@ export class PlatformRoomManager {
     if (phase === 'LOBBY') {
       const wasHost = member.isHost;
       room.members.delete(ref.playerId);
+      room.commandAcksByPlayer.delete(ref.playerId);
       room.session.onMemberLeft?.(ref.playerId);
 
       this.sendEvent(ws, {
@@ -707,7 +817,7 @@ export class PlatformRoomManager {
       if (wasHost) {
         this.promoteNewHostImmediately(room);
       }
-      this.bumpVersionAndBroadcast(room);
+      this.broadcastSnapshotsToRoom(room);
       return;
     }
 
@@ -719,7 +829,7 @@ export class PlatformRoomManager {
       commandId,
       roomCode: room.roomCode,
     });
-    this.bumpVersionAndBroadcast(room);
+    this.broadcastSnapshotsToRoom(room);
 
     if (member.isHost && room.members.size > 1) {
       this.scheduleHostPromotion(room, member.playerId);
@@ -763,9 +873,12 @@ export class PlatformRoomManager {
       return;
     }
 
-    // 幂等检查：相同 playerId + commandId 重复到达时返回原结果，绝不重复执行
-    const cacheKey = `${member.playerId}:${msg.commandId}`;
-    const cached = room.commandAcks.get(cacheKey);
+    // 按成员分桶幂等检查：相同 playerId + commandId 重复到达时返回原结果，绝不重复执行
+    const cached = this.getCachedCommandResult(
+      room,
+      member.playerId,
+      msg.commandId,
+    );
     if (cached) {
       if (cached.ok) {
         this.sendEvent(ws, {
@@ -799,7 +912,7 @@ export class PlatformRoomManager {
         };
       } else {
         member.isReady = msg.ready ?? !member.isReady;
-        this.bumpVersionAndBroadcast(room);
+        this.broadcastSnapshotsToRoom(room);
         outcome = {
           ok: true,
           messageZh: member.isReady ? '已准备就绪' : '已取消准备',
@@ -807,20 +920,20 @@ export class PlatformRoomManager {
       }
     } else if (msg.event === 'set_voice_mute_preference') {
       member.voiceMutedByUser = msg.muted;
-      this.bumpVersionAndBroadcast(room);
+      this.broadcastSnapshotsToRoom(room);
       outcome = {
         ok: true,
         messageZh: msg.muted ? '已设为闭麦' : '已设为开麦',
       };
     } else {
-      // 所有具体游戏命令统一通过插件 SPI 路由，平台层保持零业务耦合
+      // 所有具体游戏命令统一通过插件 SPI 路由，异常由外层 try/catch 隔离为中文 INTERNAL_ERROR
       const pluginCmd = toPluginCommand(msg, member.isHost);
       outcome = room.session.handleGameCommand(member.playerId, pluginCmd);
       if (outcome.ok && outcome.resetLobbyReadiness) {
         for (const m of room.members.values()) {
           m.isReady = m.isHost;
         }
-        this.bumpVersionAndBroadcast(room);
+        this.broadcastSnapshotsToRoom(room);
       }
     }
 
@@ -847,7 +960,10 @@ export class PlatformRoomManager {
   private applyMediaPolicy(room: PublicRoom, policy: MediaPolicy): void {
     const normalizedPolicy: MediaPolicy = {
       ...policy,
-      updatedAt: policy.updatedAt || Date.now(),
+      updatedAt: Math.max(
+        policy.updatedAt || Date.now(),
+        room.mediaPolicy.updatedAt,
+      ),
     };
     room.mediaPolicy = normalizedPolicy;
 
@@ -863,7 +979,7 @@ export class PlatformRoomManager {
       updatedAt: normalizedPolicy.updatedAt,
     });
 
-    // 异步通知 LiveKit 服务端强制同步音视频权限，异常绝不阻断游戏控制面
+    // 异步通知 LiveKit 服务端按房间串行保序同步音视频权限，异常绝不阻断游戏控制面
     if (this.voiceService?.isEnabled()) {
       const memberIds = [...room.members.keys()];
       void this.voiceService
@@ -879,13 +995,17 @@ export class PlatformRoomManager {
       clearTimeout(room.hostDisconnectTimer);
     }
     room.hostDisconnectTimer = setTimeout(() => {
-      room.hostDisconnectTimer = null;
-      const currentHost = room.members.get(disconnectedHostId);
-      if (!currentHost || !currentHost.isHost || currentHost.isConnected) {
-        return;
+      try {
+        room.hostDisconnectTimer = null;
+        const currentHost = room.members.get(disconnectedHostId);
+        if (!currentHost || !currentHost.isHost || currentHost.isConnected) {
+          return;
+        }
+        this.promoteNewHostImmediately(room);
+        this.broadcastSnapshotsToRoom(room);
+      } catch {
+        // 隔离房主顺延定时器异常，绝不拖垮主进程
       }
-      this.promoteNewHostImmediately(room);
-      this.bumpVersionAndBroadcast(room);
     }, this.timing.hostDisconnectTimeoutMs);
   }
 
@@ -914,6 +1034,9 @@ export class PlatformRoomManager {
     room: PublicRoom,
     forPlayerId: string,
   ): GenericRoomSnapshot {
+    const targetMember = room.members.get(forPlayerId);
+    const nextVersion = targetMember ? ++targetMember.stateVersion : 1;
+
     const members: PublicMemberView[] = [...room.members.values()]
       .sort((a, b) => a.joinedAt - b.joinedAt)
       .map((m) => ({
@@ -936,7 +1059,7 @@ export class PlatformRoomManager {
     };
 
     return {
-      stateVersion: room.stateVersion,
+      stateVersion: nextVersion,
       serverTime: Date.now(),
       room: roomMeta,
       game: room.session.projectSnapshot(forPlayerId),
@@ -956,8 +1079,7 @@ export class PlatformRoomManager {
       }));
   }
 
-  private bumpVersionAndBroadcast(room: PublicRoom): void {
-    room.stateVersion += 1;
+  private broadcastSnapshotsToRoom(room: PublicRoom): void {
     for (const member of room.members.values()) {
       if (member.isConnected) {
         this.sendSnapshotToPlayer(room, member.playerId);
@@ -966,8 +1088,10 @@ export class PlatformRoomManager {
   }
 
   private sendSnapshotToPlayer(room: PublicRoom, playerId: string): void {
+    const ws = this.memberSockets.get(playerId);
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
     const snapshot = this.projectRoomSnapshot(room, playerId);
-    this.sendToPlayer(playerId, {
+    this.sendEvent(ws, {
       event: 'room_snapshot',
       snapshot,
     });
@@ -997,20 +1121,6 @@ export class PlatformRoomManager {
     }
   }
 
-  private bindSocket(roomCode: string, playerId: string, ws: WebSocket): void {
-    this.memberSockets.set(playerId, ws);
-    this.socketIndex.set(ws, { roomCode, playerId });
-  }
-
-  private detachSocketSilently(ws: WebSocket): void {
-    const ref = this.socketIndex.get(ws);
-    if (!ref) return;
-    this.socketIndex.delete(ws);
-    if (this.memberSockets.get(ref.playerId) === ws) {
-      this.memberSockets.delete(ref.playerId);
-    }
-  }
-
   private allocateRoomCode(): string {
     for (let attempt = 0; attempt < 64; attempt++) {
       const bytes = crypto.randomBytes(4);
@@ -1035,18 +1145,30 @@ export class PlatformRoomManager {
     return room.members.size;
   }
 
+  private getCachedCommandResult(
+    room: PublicRoom,
+    playerId: string,
+    commandId: string,
+  ): CachedCommandResult | undefined {
+    return room.commandAcksByPlayer.get(playerId)?.get(commandId);
+  }
+
   private cacheCommandResult(
     room: PublicRoom,
     playerId: string,
     commandId: string,
     result: CachedCommandResult,
   ): void {
-    const key = `${playerId}:${commandId}`;
-    room.commandAcks.set(key, result);
-    if (room.commandAcks.size > MAX_COMMAND_CACHE_PER_ROOM) {
-      const oldestKey = room.commandAcks.keys().next().value;
+    let bucket = room.commandAcksByPlayer.get(playerId);
+    if (!bucket) {
+      bucket = new Map<string, CachedCommandResult>();
+      room.commandAcksByPlayer.set(playerId, bucket);
+    }
+    bucket.set(commandId, result);
+    if (bucket.size > MAX_COMMAND_CACHE_PER_PLAYER) {
+      const oldestKey = bucket.keys().next().value;
       if (oldestKey !== undefined) {
-        room.commandAcks.delete(oldestKey);
+        bucket.delete(oldestKey);
       }
     }
   }
@@ -1067,7 +1189,11 @@ export class PlatformRoomManager {
       clearTimeout(room.hostDisconnectTimer);
       room.hostDisconnectTimer = null;
     }
-    room.session.destroy();
+    try {
+      room.session.destroy();
+    } catch {
+      // 隔离插件销毁异常，确保资源表完整释放
+    }
     for (const memberId of room.members.keys()) {
       const ws = this.memberSockets.get(memberId);
       if (ws) {

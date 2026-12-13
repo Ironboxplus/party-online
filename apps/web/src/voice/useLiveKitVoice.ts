@@ -2,21 +2,21 @@
  * LiveKit v2 实时语音 + @online/webrtc 只读诊断。
  *
  * 职责边界：
+ * - livekit-client 只在 ./livekit-runtime 中运行期导入，并在真正准备连接时才动态加载（大厅首屏不含 LiveKit 分包）；
  * - 连接恢复完全交给 LiveKit SDK；这里只用 @online/webrtc 的纯观察状态机记录生命周期与健康度，
- *   绝不自写第二个 ICE 重连控制器；
- * - 发言权由两个权威共同决定：WS 房间媒体策略（夜晚 canPublishAudio=false）与 LiveKit 本端发布权限，
+ *   绝不自写第二个 ICE 重连控制器。SDK 放弃重连（Disconnected）后进入 error，由用户点「重新连接语音」重新申请语音凭证建新会话；
+ * - 发言权由两个权威共同决定：WS 房间媒体策略（夜晚 canPublishAudio=false）与 LiveKit 本端麦克风发布权限，
  *   两者都放行才允许开麦；用户自己的开 / 闭麦意愿由服务端成员字段 voiceMutedByUser 保存，刷新后可恢复；
- * - 1 秒一次合并远端 / 本端音轨的真实 RTCStatsReport，交给 @online/webrtc 解析、差分与健康评估。
+ *   只有权限 / 设备类永久失败才把意愿改写为闭麦，临时异常保留意愿；
+ * - 1 秒一次按音轨 / SSRC 采集真实 RTCStatsReport，结果写入外部 VoiceStatsStore，只有订阅者（诊断浮层、观测钩子）刷新。
  */
 import {
   browserIceConfiguration,
   createVoiceSessionObserverState,
-  LOW_LATENCY_VOICE_PROFILE,
   reduceVoiceSessionObserver,
   relayRouteAvailable,
   summarizeVoiceObserverForUi,
   validateIceServers,
-  type AudioHealthReading,
   type ConnectionRoute,
   type IceServerConfig,
   type TransportPath,
@@ -24,32 +24,12 @@ import {
   type VoiceSessionObserverState,
   type VoiceUiSummary,
 } from '@online/webrtc';
-import {
-  AudioPresets,
-  ConnectionState,
-  LogLevel,
-  Room,
-  RoomEvent,
-  setLogLevel,
-  Track,
-  type Participant,
-  type RemoteTrack,
-} from 'livekit-client';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { fetchVoiceEnabled, requestVoiceToken } from '../net/api';
-import {
-  countSamples,
-  debugStatsFrom,
-  EMPTY_METERS,
-  emptyStatsSeries,
-  mergeStatsReports,
-  metersFromSample,
-  stepStatsSeries,
-  type DebugLatestStats,
-  type DiagnosticsMeters,
-} from './voice-stats';
-
-setLogLevel(LogLevel.warn);
+import type { LiveKitSession } from './livekit-runtime';
+import { micFailureOf } from './voice-rules';
+import { EMPTY_STATS_STATE, stepVoiceStats, type DebugLatestStats } from './voice-stats';
+import { VoiceStatsStore } from './voice-stats-store';
 
 export type VoiceAvailability = 'idle' | 'checking' | 'disabled' | 'error' | 'active';
 
@@ -69,14 +49,6 @@ export interface UseLiveKitVoiceParams {
   readonly onSetUserMuted: (muted: boolean) => void;
 }
 
-export interface VoiceStatsView {
-  readonly sampleCount: number;
-  readonly meters: DiagnosticsMeters;
-  readonly latest: DebugLatestStats | null;
-  readonly reading: AudioHealthReading;
-  readonly transportPath: TransportPath;
-}
-
 export interface LiveKitVoice {
   readonly availability: VoiceAvailability;
   readonly availabilityZh: string | null;
@@ -85,7 +57,8 @@ export interface LiveKitVoice {
   readonly route: ConnectionRoute;
   readonly relayAvailable: boolean | null;
   readonly activeSpeakerIds: ReadonlySet<string>;
-  readonly stats: VoiceStatsView;
+  /** 1Hz 统计的外部订阅源；只有诊断浮层通过 useVoiceStats 订阅。 */
+  readonly statsStore: VoiceStatsStore;
   readonly micErrorZh: string | null;
   readonly audioBlocked: boolean;
   readonly reconnectCount: number;
@@ -93,6 +66,8 @@ export interface LiveKitVoice {
   changeRoute(next: ConnectionRoute): ConnectionRoute;
   toggleMic(): void;
   resumeAudio(): void;
+  /** 语音进入 error 后由用户触发：重新申请语音凭证并建立新的 LiveKit 会话。 */
+  reconnect(): void;
 }
 
 export interface VoiceDebugSnapshot {
@@ -113,19 +88,13 @@ export interface VoiceDebugSnapshot {
   readonly latestStats: DebugLatestStats | null;
 }
 
+type DebugBase = Omit<VoiceDebugSnapshot, 'statsSampleCount' | 'latestStats'>;
+
 declare global {
   interface Window {
     __PARTY_ONLINE_VOICE_DEBUG__?: VoiceDebugSnapshot;
   }
 }
-
-const EMPTY_STATS_VIEW: VoiceStatsView = {
-  sampleCount: 0,
-  meters: EMPTY_METERS,
-  latest: null,
-  reading: 'unknown',
-  transportPath: 'unknown',
-};
 
 const STATS_INTERVAL_MS = 1_000;
 
@@ -139,26 +108,11 @@ function toRtcIceServers(servers: readonly IceServerConfig[]): RTCIceServer[] {
   });
 }
 
-function audioSink(): HTMLElement {
-  let el = document.getElementById('voice-audio-sink');
-  if (!el) {
-    el = document.createElement('div');
-    el.id = 'voice-audio-sink';
-    el.hidden = true;
-    document.body.appendChild(el);
-  }
-  return el;
-}
-
-function micErrorText(err: unknown): string {
-  const name = err instanceof DOMException || err instanceof Error ? err.name : '';
-  if (name === 'NotAllowedError' || name === 'SecurityError') {
-    return '浏览器未授予麦克风权限，已为你保持闭麦；在地址栏允许后可重新开麦';
-  }
-  if (name === 'NotFoundError' || name === 'OverconstrainedError') {
-    return '没有找到可用的麦克风设备，已为你保持闭麦';
-  }
-  return '暂时无法开启麦克风，请稍后再试';
+/** 观察状态机对遥测等事件总会返回新对象；字段全部相同则视为未变化，避免无意义的整树重渲染。 */
+function sameObserverState(a: VoiceSessionObserverState, b: VoiceSessionObserverState): boolean {
+  if (a === b) return true;
+  const ka = Object.keys(a) as (keyof VoiceSessionObserverState)[];
+  return ka.length === Object.keys(b).length && ka.every((k) => Object.is(a[k], b[k]));
 }
 
 export function useLiveKitVoice(params: UseLiveKitVoiceParams): LiveKitVoice {
@@ -170,20 +124,20 @@ export function useLiveKitVoice(params: UseLiveKitVoiceParams): LiveKitVoice {
   const obsRef = useRef<VoiceSessionObserverState>(createVoiceSessionObserverState());
   const [observer, setObserver] = useState(obsRef.current);
   const dispatch = useCallback((event: VoiceSessionObserverEvent) => {
-    const result = reduceVoiceSessionObserver(obsRef.current, event);
-    if (result.state !== obsRef.current) {
-      obsRef.current = result.state;
-      setObserver(result.state);
-    }
+    const next = reduceVoiceSessionObserver(obsRef.current, event).state;
+    if (sameObserverState(next, obsRef.current)) return;
+    obsRef.current = next;
+    setObserver(next);
   }, []);
 
+  const [statsStore] = useState(() => new VoiceStatsStore());
   const [availability, setAvailability] = useState<VoiceAvailability>('idle');
   const [availabilityZh, setAvailabilityZh] = useState<string | null>(null);
   const [route, setRoute] = useState<ConnectionRoute>('auto');
+  const [attempt, setAttempt] = useState(0);
   const [relayAvailable, setRelayAvailable] = useState<boolean | null>(null);
   const [lkCanPublish, setLkCanPublish] = useState<boolean | null>(null);
   const [activeSpeakerIds, setActiveSpeakerIds] = useState<ReadonlySet<string>>(() => new Set());
-  const [stats, setStats] = useState<VoiceStatsView>(EMPTY_STATS_VIEW);
   const [micErrorZh, setMicErrorZh] = useState<string | null>(null);
   const [audioBlocked, setAudioBlocked] = useState(false);
   const [reconnectCount, setReconnectCount] = useState(0);
@@ -192,16 +146,14 @@ export function useLiveKitVoice(params: UseLiveKitVoiceParams): LiveKitVoice {
   const [roomName, setRoomName] = useState<string | null>(null);
   const [connected, setConnected] = useState(false);
 
-  const roomRef = useRef<Room | null>(null);
+  const sessionRef = useRef<LiveKitSession | null>(null);
   const micBusy = useRef(false);
   const micDirty = useRef(false);
   const onSetUserMutedRef = useRef(onSetUserMuted);
   onSetUserMutedRef.current = onSetUserMuted;
 
   const refreshLocalPublished = useCallback(() => {
-    const room = roomRef.current;
-    const pub = room?.localParticipant.getTrackPublication(Track.Source.Microphone);
-    setLocalPublished(Boolean(pub && pub.track && !pub.isMuted));
+    setLocalPublished(sessionRef.current?.isLocalAudioPublished() ?? false);
   }, []);
 
   /** 让本端麦克风发布状态收敛到「服务端放行 && 用户希望开麦」。 */
@@ -214,17 +166,19 @@ export function useLiveKitVoice(params: UseLiveKitVoiceParams): LiveKitVoice {
     try {
       do {
         micDirty.current = false;
-        const room = roomRef.current;
-        if (!room || room.state !== ConnectionState.Connected) break;
+        const s = sessionRef.current;
+        if (!s || !s.isConnected()) break;
         const want = obsRef.current.serverCanPublish && obsRef.current.userDesiredMicEnabled;
-        if (room.localParticipant.isMicrophoneEnabled === want) continue;
+        if (s.isMicrophoneEnabled() === want) continue;
         try {
-          await room.localParticipant.setMicrophoneEnabled(want);
+          await s.setMicrophoneEnabled(want);
           if (want) setMicErrorZh(null);
         } catch (err) {
           if (!want) continue;
-          setMicErrorZh(micErrorText(err));
-          onSetUserMutedRef.current(true);
+          const failure = micFailureOf(err);
+          setMicErrorZh(failure.textZh);
+          // 只有权限 / 设备类永久失败才改写用户意愿；临时异常保留开麦意愿，重连后再次收敛
+          if (failure.permanent) onSetUserMutedRef.current(true);
           break;
         }
       } while (micDirty.current);
@@ -267,7 +221,7 @@ export function useLiveKitVoice(params: UseLiveKitVoiceParams): LiveKitVoice {
     };
   }, [dispatch]);
 
-  // ---------------------------------------------------------------- 连接生命周期（选路变化即重建）
+  // ---------------------------------------------------------------- 连接生命周期（选路变化或用户重连即重建）
 
   useEffect(() => {
     if (!roomCode || !playerId || !recoveryToken) {
@@ -278,8 +232,12 @@ export function useLiveKitVoice(params: UseLiveKitVoiceParams): LiveKitVoice {
     const abort = new AbortController();
     let cancelled = false;
     let statsTimer: ReturnType<typeof setInterval> | null = null;
-    const attached = new Map<string, { track: RemoteTrack; elements: HTMLMediaElement[] }>();
-    let room: Room | null = null;
+    let lk: LiveKitSession | null = null;
+
+    const stopStats = () => {
+      if (statsTimer !== null) clearInterval(statsTimer);
+      statsTimer = null;
+    };
 
     const run = async () => {
       setAvailability('checking');
@@ -314,76 +272,51 @@ export function useLiveKitVoice(params: UseLiveKitVoiceParams): LiveKitVoice {
         iceTransportPolicy: iceConfig.iceTransportPolicy,
       };
 
-      const r = new Room({
-        adaptiveStream: true,
-        dynacast: true,
-        audioCaptureDefaults: { ...LOW_LATENCY_VOICE_PROFILE.audioCapture },
-        publishDefaults: {
-          dtx: LOW_LATENCY_VOICE_PROFILE.audioPublish.dtx,
-          red: LOW_LATENCY_VOICE_PROFILE.audioPublish.red,
-          audioPreset: AudioPresets.speech,
+      const runtime = await import('./livekit-runtime');
+      if (cancelled) return;
+
+      const generation = () => obsRef.current.sessionGeneration;
+      const s = runtime.createLiveKitSession({
+        remoteAudioCountChanged: setRemoteAudioTrackCount,
+        activeSpeakersChanged: setActiveSpeakerIds,
+        publishPermissionChanged: setLkCanPublish,
+        localPublicationChanged: refreshLocalPublished,
+        audioPlaybackChanged: setAudioBlocked,
+        reconnecting: () => {
+          setReconnectCount((n) => n + 1);
+          setConnected(false);
+          dispatch({ type: 'RECONNECTING', now: Date.now(), sessionGeneration: generation() });
+        },
+        reconnected: () => {
+          setConnected(true);
+          dispatch({ type: 'CONNECTED', path: 'unknown', now: Date.now(), sessionGeneration: generation() });
+          void reconcileMic();
+        },
+        disconnected: () => {
+          if (cancelled) return;
+          stopStats();
+          setConnected(false);
+          setLocalPublished(false);
+          setRemoteAudioTrackCount(0);
+          setActiveSpeakerIds(new Set());
+          statsStore.reset();
+          setAvailability('error');
+          setAvailabilityZh('语音连接已断开，可点击「重新连接语音」');
+          dispatch({ type: 'DISCONNECTED', now: Date.now(), sessionGeneration: generation() });
         },
       });
-      room = r;
-      roomRef.current = r;
-
-      const countRemote = () => setRemoteAudioTrackCount(attached.size);
-      r.on(RoomEvent.TrackSubscribed, (track) => {
-        if (track.kind !== Track.Kind.Audio || attached.has(track.sid ?? '')) return;
-        const el = track.attach();
-        audioSink().appendChild(el);
-        attached.set(track.sid ?? `t-${attached.size}`, { track, elements: [el] });
-        countRemote();
-      });
-      r.on(RoomEvent.TrackUnsubscribed, (track) => {
-        const key = track.sid ?? '';
-        const entry = attached.get(key);
-        if (!entry) return;
-        for (const el of track.detach()) el.remove();
-        for (const el of entry.elements) el.remove();
-        attached.delete(key);
-        countRemote();
-      });
-      r.on(RoomEvent.ActiveSpeakersChanged, (speakers: Participant[]) => {
-        setActiveSpeakerIds(new Set(speakers.map((p) => p.identity)));
-      });
-      r.on(RoomEvent.ParticipantPermissionsChanged, (_prev, participant) => {
-        if (participant !== r.localParticipant) return;
-        const can = participant.permissions?.canPublish;
-        setLkCanPublish(typeof can === 'boolean' ? can : null);
-        refreshLocalPublished();
-      });
-      r.on(RoomEvent.LocalTrackPublished, refreshLocalPublished);
-      r.on(RoomEvent.LocalTrackUnpublished, refreshLocalPublished);
-      r.on(RoomEvent.TrackMuted, refreshLocalPublished);
-      r.on(RoomEvent.TrackUnmuted, refreshLocalPublished);
-      r.on(RoomEvent.AudioPlaybackStatusChanged, () => setAudioBlocked(!r.canPlaybackAudio));
-      r.on(RoomEvent.Reconnecting, () => {
-        setReconnectCount((n) => n + 1);
-        setConnected(false);
-        dispatch({ type: 'RECONNECTING', now: Date.now(), sessionGeneration: obsRef.current.sessionGeneration });
-      });
-      r.on(RoomEvent.Reconnected, () => {
-        setConnected(true);
-        dispatch({ type: 'CONNECTED', path: 'unknown', now: Date.now(), sessionGeneration: obsRef.current.sessionGeneration });
-        void reconcileMic();
-      });
-      r.on(RoomEvent.Disconnected, () => {
-        if (cancelled) return;
-        setConnected(false);
-        setLocalPublished(false);
-        dispatch({ type: 'DISCONNECTED', now: Date.now(), sessionGeneration: obsRef.current.sessionGeneration });
-      });
+      lk = s;
+      sessionRef.current = s;
 
       dispatch({ type: 'START', now: Date.now() });
-      const generation = obsRef.current.sessionGeneration;
+      const gen = generation();
       try {
-        await r.connect(token.data.url, token.data.token, { rtcConfig, autoSubscribe: true });
+        await s.connect({ url: token.data.url, token: token.data.token, rtcConfig });
       } catch {
         if (cancelled) return;
         setAvailability('error');
-        setAvailabilityZh('语音连接失败，可在诊断面板切换线路重试');
-        dispatch({ type: 'DISCONNECTED', now: Date.now(), sessionGeneration: generation });
+        setAvailabilityZh('语音连接失败，可重新连接或在诊断面板切换线路');
+        dispatch({ type: 'DISCONNECTED', now: Date.now(), sessionGeneration: gen });
         return;
       }
       if (cancelled) return;
@@ -392,41 +325,30 @@ export function useLiveKitVoice(params: UseLiveKitVoiceParams): LiveKitVoice {
       setAvailabilityZh(null);
       setRoomName(token.data.roomName);
       setConnected(true);
-      setAudioBlocked(!r.canPlaybackAudio);
-      const can = r.localParticipant.permissions?.canPublish;
-      setLkCanPublish(typeof can === 'boolean' ? can : token.data.canPublish);
-      dispatch({ type: 'CONNECTED', path: 'unknown', now: Date.now(), sessionGeneration: generation });
+      setAudioBlocked(s.isAudioBlocked());
+      setLkCanPublish(s.publishPermission() ?? token.data.canPublish);
+      dispatch({ type: 'CONNECTED', path: 'unknown', now: Date.now(), sessionGeneration: gen });
       void reconcileMic();
 
-      let series = emptyStatsSeries(`${token.data.roomName}:${playerId}:${generation}`);
+      let statsState = EMPTY_STATS_STATE;
       let sampling = false;
       statsTimer = setInterval(() => {
-        if (sampling || cancelled || r.state !== ConnectionState.Connected) return;
+        if (sampling || cancelled || !s.isConnected()) return;
         sampling = true;
         void (async () => {
           try {
-            const remote = [...attached.entries()]
-              .sort(([a], [b]) => a.localeCompare(b))
-              .map(([, v]) => v.track.getRTCStatsReport());
-            const localTrack = r.localParticipant.getTrackPublication(Track.Source.Microphone)?.track;
-            const reports = await Promise.all([...remote, localTrack ? localTrack.getRTCStatsReport() : undefined]);
+            const reports = await s.collectStatsReports();
             if (cancelled) return;
-            const present = reports.filter((x): x is RTCStatsReport => x !== undefined);
-            const step = stepStatsSeries(series, mergeStatsReports(present), Date.now());
-            series = step.series;
-            setStats({
-              sampleCount: countSamples(series),
-              meters: metersFromSample(step.sample),
-              latest: debugStatsFrom(step.snapshot, step.sample),
-              reading: step.reading,
-              transportPath: step.snapshot.transportPath,
-            });
+            const now = Date.now();
+            const step = stepVoiceStats(statsState, reports, now);
+            statsState = step.state;
+            statsStore.set(step.view);
             dispatch({
               type: 'TELEMETRY',
-              path: step.snapshot.transportPath,
-              reading: step.reading,
-              now: Date.now(),
-              sessionGeneration: generation,
+              path: step.view.transportPath,
+              reading: step.view.reading,
+              now,
+              sessionGeneration: gen,
             });
             refreshLocalPublished();
           } finally {
@@ -445,27 +367,19 @@ export function useLiveKitVoice(params: UseLiveKitVoiceParams): LiveKitVoice {
     return () => {
       cancelled = true;
       abort.abort();
-      if (statsTimer !== null) clearInterval(statsTimer);
-      for (const { track, elements } of attached.values()) {
-        for (const el of track.detach()) el.remove();
-        for (const el of elements) el.remove();
-      }
-      attached.clear();
-      if (roomRef.current === room) roomRef.current = null;
-      if (room) {
-        room.removeAllListeners();
-        void room.disconnect();
-      }
+      stopStats();
+      if (sessionRef.current === lk) sessionRef.current = null;
+      lk?.close();
       setConnected(false);
       setLocalPublished(false);
       setRemoteAudioTrackCount(0);
       setActiveSpeakerIds(new Set());
       setLkCanPublish(null);
-      setStats(EMPTY_STATS_VIEW);
+      statsStore.reset();
       setRoomName(null);
       dispatch({ type: 'STOP', now: Date.now() });
     };
-  }, [roomCode, playerId, recoveryToken, route, dispatch, reconcileMic, refreshLocalPublished]);
+  }, [roomCode, playerId, recoveryToken, route, attempt, dispatch, reconcileMic, refreshLocalPublished, statsStore]);
 
   // ---------------------------------------------------------------- 对外操作
 
@@ -486,18 +400,27 @@ export function useLiveKitVoice(params: UseLiveKitVoiceParams): LiveKitVoice {
   }, []);
 
   const resumeAudio = useCallback(() => {
-    const r = roomRef.current;
-    if (!r) return;
-    void r.startAudio().then(
-      () => setAudioBlocked(!r.canPlaybackAudio),
-      () => setAudioBlocked(true),
-    );
+    const s = sessionRef.current;
+    if (!s) return;
+    void s.resumeAudio().then(setAudioBlocked, () => setAudioBlocked(true));
   }, []);
+
+  const reconnect = useCallback(() => setAttempt((n) => n + 1), []);
 
   // ---------------------------------------------------------------- 只读 E2E 观测钩子（不含凭证、密钥与地址）
 
+  const debugBase = useRef<DebugBase | null>(null);
+  const publishDebug = useCallback(() => {
+    const base = debugBase.current;
+    if (!base) return;
+    const stats = statsStore.get();
+    window.__PARTY_ONLINE_VOICE_DEBUG__ = { ...base, statsSampleCount: stats.sampleCount, latestStats: stats.latest };
+  }, [statsStore]);
+
+  useEffect(() => statsStore.subscribe(publishDebug), [statsStore, publishDebug]);
+
   useEffect(() => {
-    window.__PARTY_ONLINE_VOICE_DEBUG__ = {
+    debugBase.current = {
       enabled: availability === 'active' || availability === 'checking',
       lifecycle: observer.lifecycle,
       connected,
@@ -511,9 +434,8 @@ export function useLiveKitVoice(params: UseLiveKitVoiceParams): LiveKitVoice {
       transportPath: observer.path,
       route,
       reconnectCount,
-      statsSampleCount: stats.sampleCount,
-      latestStats: stats.latest,
     };
+    publishDebug();
   }, [
     availability,
     observer,
@@ -525,24 +447,45 @@ export function useLiveKitVoice(params: UseLiveKitVoiceParams): LiveKitVoice {
     activeSpeakerIds,
     route,
     reconnectCount,
-    stats,
+    publishDebug,
   ]);
 
-  return {
-    availability,
-    availabilityZh,
-    observer,
-    summary,
-    route,
-    relayAvailable,
-    activeSpeakerIds,
-    stats,
-    micErrorZh,
-    audioBlocked,
-    reconnectCount,
-    isLocalAudioPublished,
-    changeRoute,
-    toggleMic,
-    resumeAudio,
-  };
+  return useMemo(
+    () => ({
+      availability,
+      availabilityZh,
+      observer,
+      summary,
+      route,
+      relayAvailable,
+      activeSpeakerIds,
+      statsStore,
+      micErrorZh,
+      audioBlocked,
+      reconnectCount,
+      isLocalAudioPublished,
+      changeRoute,
+      toggleMic,
+      resumeAudio,
+      reconnect,
+    }),
+    [
+      availability,
+      availabilityZh,
+      observer,
+      summary,
+      route,
+      relayAvailable,
+      activeSpeakerIds,
+      statsStore,
+      micErrorZh,
+      audioBlocked,
+      reconnectCount,
+      isLocalAudioPublished,
+      changeRoute,
+      toggleMic,
+      resumeAudio,
+      reconnect,
+    ],
+  );
 }

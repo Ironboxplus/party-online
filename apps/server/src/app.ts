@@ -2,11 +2,12 @@
  * Express + 同源 WebSocket (/ws) 应用工厂函数。
  *
  * 支持：
- * - 插件化 GamePluginRegistry（默认注册官方三人一夜狼人杀插件，支持额外插件零耦合接入）；
+ * - 插件化 GamePluginRegistry（默认注册官方三款插件，支持额外插件零耦合接入）；
  * - GET /api/health
  * - GET /api/games（自动聚合已注册插件与规划清单）
  * - POST /api/rooms/:roomCode/voice-token（按房间当前 MediaPolicy 签发短 TTL LiveKit JWT）
- * - 同源 WebSocket /ws 与可配置协议级 ping/pong 心跳死链清理
+ * - POST /api/voice/livekit-webhook（使用 WebhookReceiver 验签并在 participant_joined 时立即补齐夜晚禁言）
+ * - 同源 WebSocket /ws：64 KiB maxPayload 上限、单连接令牌桶限频（防 DoS）与可配置协议级 ping/pong 心跳死链清理
  * - 可选静态前端目录托管（生产与 CI E2E 使用）
  * - start() 支持端口 0 随机分配，close() 彻底释放全部监听、连接与定时器。
  */
@@ -34,10 +35,21 @@ import type { SpyfallSessionOptions } from './plugins/spyfall/SpyfallSession.js'
 import {
   LiveKitVoiceService,
   loadVoiceConfigFromEnv,
+  parseRoomCodeFromLiveKitRoomName,
   type LiveKitVoiceConfig,
 } from './voice/LiveKitVoiceService.js';
 
 export const DEFAULT_WS_HEARTBEAT_INTERVAL_MS = 15_000;
+export const DEFAULT_WS_MAX_PAYLOAD_BYTES = 64 * 1024;
+export const DEFAULT_WS_RATE_LIMIT = {
+  refillPerSecond: 40,
+  burst: 80,
+} as const;
+
+export interface WsRateLimitConfig {
+  readonly refillPerSecond: number;
+  readonly burst: number;
+}
 
 export interface AppServerOptions {
   readonly port?: number;
@@ -55,6 +67,12 @@ export interface AppServerOptions {
   readonly voiceService?: LiveKitVoiceService;
   /** WS 协议级 ping/pong 心跳间隔（ms）；传 0 关闭心跳。默认 15000ms。 */
   readonly heartbeatIntervalMs?: number;
+  /** 单条 WS 消息字节上限，默认 64 KiB（防超大帧 DoS）。 */
+  readonly maxWsPayloadBytes?: number;
+  /** 单连接 WS 令牌桶限频配置（默认每秒 40 令牌、突发上限 80；传 false 关闭）。 */
+  readonly wsRateLimit?: WsRateLimitConfig | false;
+  /** 平台同时允许的活跃房间上限，默认 500。 */
+  readonly maxRooms?: number;
   readonly staticWebDir?: string;
 }
 
@@ -121,9 +139,71 @@ export function createAppServer(
     pluginRegistry,
     timing: options.timing,
     voiceService,
+    maxRooms: options.maxRooms,
   });
 
   const app = express();
+
+  // LiveKit Webhook 端点必须保留原始 raw body 以校验 JWT + SHA-256 签名，故挂载于 express.json() 之前
+  app.post(
+    '/api/voice/livekit-webhook',
+    express.raw({
+      type: ['application/webhook+json', 'application/json', 'text/plain'],
+      limit: '64kb',
+    }),
+    async (req, res) => {
+      if (!voiceService.isEnabled()) {
+        res.status(503).json({
+          code: 'VOICE_NOT_CONFIGURED',
+          messageZh: ERROR_MESSAGES.VOICE_NOT_CONFIGURED,
+        });
+        return;
+      }
+
+      const rawBody = Buffer.isBuffer(req.body)
+        ? req.body.toString('utf8')
+        : typeof req.body === 'string'
+          ? req.body
+          : '';
+      const authHeader =
+        req.header('authorization') ?? req.header('authorize') ?? undefined;
+
+      let event;
+      try {
+        event = await voiceService.verifyWebhook(rawBody, authHeader);
+      } catch {
+        res.status(401).json({
+          code: 'UNAUTHORIZED',
+          messageZh: ERROR_MESSAGES.UNAUTHORIZED,
+        });
+        return;
+      }
+
+      let enforced = false;
+      if (event.event === 'participant_joined') {
+        const roomName = event.room?.name ?? '';
+        const participantId = event.participant?.identity ?? '';
+        const roomCode = parseRoomCodeFromLiveKitRoomName(roomName);
+        if (roomCode && participantId) {
+          const target = roomManager.getRoomMediaPolicyForParticipant(
+            roomCode,
+            participantId,
+          );
+          if (target) {
+            await voiceService.enforceParticipantMediaPolicy(
+              target.roomCode,
+              participantId,
+              target.mediaPolicy,
+            );
+            enforced = true;
+          }
+        }
+      }
+
+      res.status(200).json({ ok: true, event: event.event, enforced });
+    },
+  );
+
   app.use(express.json({ limit: '64kb' }));
 
   app.get('/api/health', (_req, res) => {
@@ -223,7 +303,18 @@ export function createAppServer(
   );
 
   const httpServer = http.createServer(app);
-  const wss = new WebSocketServer({ server: httpServer, path: '/ws' });
+  const maxPayload =
+    options.maxWsPayloadBytes ?? DEFAULT_WS_MAX_PAYLOAD_BYTES;
+  const wss = new WebSocketServer({
+    server: httpServer,
+    path: '/ws',
+    maxPayload,
+  });
+
+  const rateLimitCfg =
+    options.wsRateLimit === false
+      ? null
+      : (options.wsRateLimit ?? DEFAULT_WS_RATE_LIMIT);
   const aliveSockets = new WeakMap<WebSocket, boolean>();
   const heartbeatIntervalMs =
     options.heartbeatIntervalMs ?? DEFAULT_WS_HEARTBEAT_INTERVAL_MS;
@@ -231,6 +322,8 @@ export function createAppServer(
 
   wss.on('connection', (ws: WebSocket) => {
     aliveSockets.set(ws, true);
+    let bucketTokens = rateLimitCfg ? rateLimitCfg.burst : Number.POSITIVE_INFINITY;
+    let bucketLastRefill = Date.now();
 
     ws.on('pong', () => {
       aliveSockets.set(ws, true);
@@ -238,6 +331,40 @@ export function createAppServer(
 
     ws.on('message', (data) => {
       aliveSockets.set(ws, true);
+
+      if (rateLimitCfg) {
+        const now = Date.now();
+        const elapsedSec = Math.max(0, (now - bucketLastRefill) / 1_000);
+        bucketTokens = Math.min(
+          rateLimitCfg.burst,
+          bucketTokens + elapsedSec * rateLimitCfg.refillPerSecond,
+        );
+        bucketLastRefill = now;
+
+        if (bucketTokens < 1) {
+          if (ws.readyState === WebSocket.OPEN) {
+            try {
+              ws.send(
+                JSON.stringify({
+                  event: 'command_error',
+                  code: 'RATE_LIMITED',
+                  messageZh: ERROR_MESSAGES.RATE_LIMITED,
+                }),
+              );
+            } catch {
+              // ignore send errors
+            }
+          }
+          try {
+            ws.close(1008, 'RATE_LIMITED');
+          } catch {
+            // ignore close errors
+          }
+          return;
+        }
+        bucketTokens -= 1;
+      }
+
       const raw =
         typeof data === 'string'
           ? data

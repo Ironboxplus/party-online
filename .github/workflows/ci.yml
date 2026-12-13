@@ -106,6 +106,7 @@ jobs:
             fi
             sleep 0.5
           done
+          curl -fsS http://127.0.0.1:7880/ > /dev/null || { echo "LiveKit server failed to start"; cat /tmp/livekit.log || true; exit 1; }
 
           pnpm --filter @online/server exec vitest run tests/livekit-voice.test.ts
 
@@ -182,8 +183,17 @@ jobs:
             fi
             sleep 0.5
           done
+          curl -fsS http://127.0.0.1:7880/ > /dev/null || { echo "LiveKit server failed to start for E2E"; cat /tmp/livekit-e2e.log || true; exit 1; }
 
           node tests/e2e/run-all.mjs
+
+      - name: Upload LiveKit E2E log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: livekit-e2e-debug-log
+          path: /tmp/livekit-e2e.log
+          if-no-files-found: ignore
 
   e2e-webrtc-netem-weak-net:
     name: E2E WebRTC Audio tc netem Weak-Net Matrix
@@ -268,12 +278,21 @@ jobs:
             fi
             sleep 0.5
           done
+          curl -fsS http://127.0.0.1:7880/ > /dev/null || { echo "LiveKit server failed to start for netem matrix"; cat /tmp/livekit-netem.log || true; exit 1; }
 
           node tests/e2e/run-netem.mjs
 
       - name: Cleanup lo qdisc safeguard
         if: always()
         run: sudo tc qdisc del dev lo root 2>/dev/null || true
+
+      - name: Upload LiveKit netem log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: livekit-netem-debug-log
+          path: /tmp/livekit-netem.log
+          if-no-files-found: ignore
 
       - name: Upload weak-network audio report artifact
         if: always()
@@ -304,7 +323,10 @@ jobs:
             echo "FORBIDDEN PRIVATE DIR FOUND: docs/"
             exit 1
           fi
-          ! grep -rnE '(BEGIN [A-Z ]*PRIVATE KEY|gh[op]_[A-Za-z0-9]{20,}|s[k]-[A-Za-z0-9]{20,}|[A-Za-z]:\\Users\\)' packages apps tests README.md CONTRIBUTING_GAMES.md
+          if grep -rnE '(BEGIN [A-Z ]*PRIVATE KEY|gh[op]_[A-Za-z0-9]{20,}|s[k]-[A-Za-z0-9]{20,}|[A-Za-z]:\\Users\\)' packages apps tests README.md CONTRIBUTING_GAMES.md; then
+            echo "FORBIDDEN CREDENTIAL OR PRIVATE PATH FOUND"
+            exit 1
+          fi
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4

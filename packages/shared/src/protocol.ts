@@ -11,6 +11,7 @@
 import { z } from 'zod';
 import { ERROR_CODES } from './errors.js';
 import { MEDIA_POLICY_REASONS } from './plugin.js';
+import { normalizeUserText } from './text.js';
 import {
   ALL_SEAT_IDS,
   GAME_PHASES,
@@ -38,7 +39,7 @@ export const roomCodeSchema = z
 
 export const nicknameSchema = z
   .string()
-  .transform((value) => value.trim())
+  .transform((value) => normalizeUserText(value))
   .pipe(z.string().min(1).max(16));
 
 export const errorCodeSchema = z.enum(ERROR_CODES);

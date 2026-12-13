@@ -5,12 +5,11 @@
  * 1. 房间名遵循平台通用前缀 `room-${roomCode}`，不绑定特定游戏；
  * 2. 鉴权后按房间当前 `MediaPolicy` 签发 10 分钟短 TTL LiveKit JWT，
  *    同时设置 `canPublish` 与精确 `canPublishSources`（麦克风/摄像头/屏幕共享）；
- * 3. 当策略变更（如入夜禁言 `canPublishAudio: false` 或串流权限切换）时：
- *    - 并行调用 `RoomServiceClient.updateParticipant` 更新原子权限与 `canPublishSources`；
- *    - 检查返回的已发布轨道，对被禁用的未静音轨道追加调用 `mutePublishedTrack(..., true)`，
- *      从服务端彻底防止客户端滞后漏音或漏画；
- * 4. 可选结合 `@online/webrtc/turn-rest` 签发外接 Coturn 短期 TURN 凭证并经 `ice-validation` 校验；
- * 5. 控制面与媒体面彻底解耦：LiveKit 异常或 `not_found` 绝不中断游戏 WebSocket 状态推进。
+ * 3. 按房间串行队列保序执行权限策略，自动丢弃过期/已被更新策略取代的旧策略，杜绝并发乱序覆盖；
+ * 4. 收回发布权时主动对已发布但未静音的违规轨道下发服务端 `mutePublishedTrack(..., true)`；
+ * 5. 提供 `WebhookReceiver` 签名校验，供 `POST /api/voice/livekit-webhook` 在 `participant_joined`
+ *    时立即补齐当前阶段禁言策略，根治旧白天令牌跨入夜晚重连的安全缺口；
+ * 6. 控制面与媒体面彻底解耦：LiveKit 异常或 `not_found` 绝不中断游戏 WebSocket 状态推进。
  */
 
 import crypto from 'node:crypto';
@@ -19,6 +18,8 @@ import {
   RoomServiceClient,
   TrackSource,
   TrackType,
+  WebhookReceiver,
+  type WebhookEvent,
 } from 'livekit-server-sdk';
 import {
   createMediaPolicy,
@@ -51,14 +52,26 @@ export interface VoicePolicyParticipantResult {
 
 export interface VoicePolicyEnforcementReport {
   readonly applied: boolean;
+  readonly stale?: boolean;
+  readonly superseded?: boolean;
   readonly roomName: string;
   readonly canPublish: boolean;
   readonly policy: MediaPolicy;
   readonly results: readonly VoicePolicyParticipantResult[];
 }
 
+interface RoomPolicyWatermark {
+  readonly updatedAt: number;
+  readonly seq: number;
+}
+
 export function formatLiveKitRoomName(roomCode: string): string {
   return `room-${roomCode.trim().toLowerCase()}`;
+}
+
+export function parseRoomCodeFromLiveKitRoomName(roomName: string): string | null {
+  const match = /^room-([a-z0-9]{4})$/i.exec(roomName.trim());
+  return match ? match[1]!.toUpperCase() : null;
 }
 
 export function deriveLiveKitApiHost(livekitUrl: string): string {
@@ -104,7 +117,6 @@ function isTrackDisallowedByPolicy(
   ) {
     return !policy.canPublishScreen;
   }
-  // 兜底按 TrackType 判断
   if (track.type === TrackType.AUDIO) {
     return !policy.canPublishAudio;
   }
@@ -163,6 +175,10 @@ function isNotFoundLiveKitError(err: unknown): boolean {
 export class LiveKitVoiceService {
   private readonly config: LiveKitVoiceConfig;
   private readonly roomService: RoomServiceClient | null;
+  private readonly webhookReceiver: WebhookReceiver | null;
+  private readonly roomPolicyQueues = new Map<string, Promise<unknown>>();
+  private readonly roomPolicyWatermarks = new Map<string, RoomPolicyWatermark>();
+  private policySequence = 0;
 
   constructor(config: LiveKitVoiceConfig = {}) {
     this.config = config;
@@ -174,8 +190,13 @@ export class LiveKitVoiceService {
         config.apiKey!,
         config.apiSecret!,
       );
+      this.webhookReceiver = new WebhookReceiver(
+        config.apiKey!,
+        config.apiSecret!,
+      );
     } else {
       this.roomService = null;
+      this.webhookReceiver = null;
     }
   }
 
@@ -183,6 +204,20 @@ export class LiveKitVoiceService {
     return Boolean(
       this.config.livekitUrl && this.config.apiKey && this.config.apiSecret,
     );
+  }
+
+  /**
+   * 校验 LiveKit Webhook 的 JWT 签名与请求体 SHA-256 摘要。
+   */
+  async verifyWebhook(
+    rawBody: string,
+    authHeader: string | undefined,
+  ): Promise<WebhookEvent> {
+    if (!this.webhookReceiver) {
+      throw new Error('VOICE_NOT_CONFIGURED');
+    }
+    const token = authHeader?.trim().replace(/^Bearer\s+/i, '');
+    return this.webhookReceiver.receive(rawBody, token);
   }
 
   private buildIceServers(): IceServerDto[] {
@@ -269,9 +304,11 @@ export class LiveKitVoiceService {
   }
 
   /**
-   * 服务端按细粒度 MediaPolicy 强制同步房间内所有成员的音视频发布权限，
-   * 并在收回发布权时主动对已发布但未静音的违规轨道下发服务端 mutePublishedTrack。
-   * 绝不向外抛异常，避免媒体面故障影响游戏控制面。
+   * 服务端按细粒度 MediaPolicy 串行保序同步房间内所有成员的音视频发布权限：
+   * - 按房间串行排队执行，防止并发调用导致旧策略覆盖新策略；
+   * - 执行前校验 updatedAt 与序号，自动丢弃已过期或被更新策略取代的旧策略；
+   * - 收回发布权时主动对已发布但未静音的违规轨道下发服务端 mutePublishedTrack；
+   * - 绝不向外抛异常，避免媒体面故障影响游戏控制面。
    */
   async enforceRoomMediaPolicy(
     roomCode: string,
@@ -292,76 +329,115 @@ export class LiveKitVoiceService {
       };
     }
 
-    const settled = await Promise.all(
-      participantIds.map(
-        async (participantId): Promise<VoicePolicyParticipantResult> => {
-          try {
-            const updatedParticipant = await this.roomService!.updateParticipant(
-              roomName,
-              participantId,
-              {
-                permission: {
-                  canPublish,
-                  canPublishSources,
-                  canSubscribe: policy.canSubscribe,
-                  canPublishData: false,
-                },
-              },
-            );
+    // 乱序过期检查：若已有更新时间戳的策略落盘，立即丢弃旧策略
+    const currentWatermark = this.roomPolicyWatermarks.get(roomName);
+    if (currentWatermark && policy.updatedAt < currentWatermark.updatedAt) {
+      return {
+        applied: false,
+        stale: true,
+        roomName,
+        canPublish,
+        policy,
+        results: [],
+      };
+    }
 
-            // 若当前策略禁用了某类媒体源，同步服务端强制静音其已发布的活动轨道，防客户端滞后漏音
-            const mutedTrackSids: string[] = [];
-            const tracks = updatedParticipant?.tracks ?? [];
-            for (const track of tracks) {
-              if (
-                track.sid &&
-                !track.muted &&
-                isTrackDisallowedByPolicy(track, policy)
-              ) {
-                try {
-                  await this.roomService!.mutePublishedTrack(
-                    roomName,
-                    participantId,
-                    track.sid,
-                    true,
-                  );
-                  mutedTrackSids.push(track.sid);
-                } catch {
-                  // 轨道不存在或已卸载时静默忽略，绝不拖垮游戏控制面
-                }
-              }
-            }
+    const mySeq = ++this.policySequence;
+    this.roomPolicyWatermarks.set(roomName, {
+      updatedAt: policy.updatedAt,
+      seq: mySeq,
+    });
 
-            return {
-              participantId,
-              status: 'updated',
-              mutedTrackSids,
-            };
-          } catch (err) {
-            if (isNotFoundLiveKitError(err)) {
-              return {
-                participantId,
-                status: 'not_in_room',
-                detail: err instanceof Error ? err.message : String(err),
-              };
-            }
-            return {
-              participantId,
-              status: 'error',
-              detail: err instanceof Error ? err.message : String(err),
-            };
-          }
-        },
-      ),
-    );
+    const participantsCopy = [...participantIds];
 
-    return {
-      applied: true,
-      roomName,
-      canPublish,
-      policy,
-      results: settled,
-    };
+    return this.enqueueRoomTask(roomName, async () => {
+      // 排队期间若有更新策略到达，跳过已被取代的旧策略，零浪费 RPC 且不倒退权限
+      const latest = this.roomPolicyWatermarks.get(roomName);
+      if (latest && latest.seq !== mySeq) {
+        return {
+          applied: false,
+          superseded: true,
+          roomName,
+          canPublish,
+          policy,
+          results: [],
+        };
+      }
+
+      const results = await Promise.all(
+        participantsCopy.map((pid) =>
+          this.applyParticipantPermissionNow(
+            roomName,
+            pid,
+            policy,
+            canPublish,
+            canPublishSources,
+          ),
+        ),
+      );
+
+      return {
+        applied: true,
+        roomName,
+        canPublish,
+        policy,
+        results,
+      };
+    });
+  }
+
+  /**
+   * 针对单个参与者补齐实时音视频权限（供 LiveKit participant_joined Webhook 调用）。
+   * 复用同一房间串行队列，避免与全房阶段切换竞态。
+   */
+  async enforceParticipantMediaPolicy(
+    roomCode: string,
+    participantId: string,
+    policy: MediaPolicy,
+  ): Promise<VoicePolicyEnforcementReport> {
+    const roomName = formatLiveKitRoomName(roomCode);
+    const canPublishSources = mediaPolicyToPublishSources(policy);
+    const canPublish = canPublishSources.length > 0;
+
+    if (!this.roomService) {
+      return {
+        applied: false,
+        roomName,
+        canPublish,
+        policy,
+        results: [],
+      };
+    }
+
+    return this.enqueueRoomTask(roomName, async () => {
+      const latest = this.roomPolicyWatermarks.get(roomName);
+      if (latest && policy.updatedAt < latest.updatedAt) {
+        return {
+          applied: false,
+          stale: true,
+          roomName,
+          canPublish,
+          policy,
+          results: [],
+        };
+      }
+
+      const result = await this.applyParticipantPermissionNow(
+        roomName,
+        participantId,
+        policy,
+        canPublish,
+        canPublishSources,
+      );
+
+      return {
+        applied: true,
+        roomName,
+        canPublish,
+        policy,
+        results: [result],
+      };
+    });
   }
 
   /**
@@ -396,6 +472,83 @@ export class LiveKitVoiceService {
       return true;
     } catch {
       return false;
+    }
+  }
+
+  private enqueueRoomTask<T>(roomName: string, task: () => Promise<T>): Promise<T> {
+    const previous = this.roomPolicyQueues.get(roomName) ?? Promise.resolve();
+    const run = previous.then(task, task);
+    const tail = run.finally(() => {
+      if (this.roomPolicyQueues.get(roomName) === tail) {
+        this.roomPolicyQueues.delete(roomName);
+      }
+    });
+    this.roomPolicyQueues.set(roomName, tail);
+    return run;
+  }
+
+  private async applyParticipantPermissionNow(
+    roomName: string,
+    participantId: string,
+    policy: MediaPolicy,
+    canPublish: boolean,
+    canPublishSources: TrackSource[],
+  ): Promise<VoicePolicyParticipantResult> {
+    try {
+      const updatedParticipant = await this.roomService!.updateParticipant(
+        roomName,
+        participantId,
+        {
+          permission: {
+            canPublish,
+            canPublishSources,
+            canSubscribe: policy.canSubscribe,
+            canPublishData: false,
+          },
+        },
+      );
+
+      // 若当前策略禁用了某类媒体源，同步服务端强制静音其已发布的活动轨道，防客户端滞后漏音
+      const mutedTrackSids: string[] = [];
+      const tracks = updatedParticipant?.tracks ?? [];
+      for (const track of tracks) {
+        if (
+          track.sid &&
+          !track.muted &&
+          isTrackDisallowedByPolicy(track, policy)
+        ) {
+          try {
+            await this.roomService!.mutePublishedTrack(
+              roomName,
+              participantId,
+              track.sid,
+              true,
+            );
+            mutedTrackSids.push(track.sid);
+          } catch {
+            // 轨道不存在或已卸载时静默忽略，绝不拖垮游戏控制面
+          }
+        }
+      }
+
+      return {
+        participantId,
+        status: 'updated',
+        mutedTrackSids,
+      };
+    } catch (err) {
+      if (isNotFoundLiveKitError(err)) {
+        return {
+          participantId,
+          status: 'not_in_room',
+          detail: err instanceof Error ? err.message : String(err),
+        };
+      }
+      return {
+        participantId,
+        status: 'error',
+        detail: err instanceof Error ? err.message : String(err),
+      };
     }
   }
 }

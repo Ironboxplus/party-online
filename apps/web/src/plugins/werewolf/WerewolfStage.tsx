@@ -3,7 +3,6 @@ import {
   isPlayerSeatId,
   type NightActionPayload,
   type PlayerSeatId,
-  type PublicRoomMeta,
   type SeatId,
   type WerewolfSnapshot,
 } from '@online/shared';
@@ -275,8 +274,4 @@ export function WerewolfStage({ snapshot, room, client, voice, clockOffsetMs, bu
       </footer>
     </div>
   );
-}
-
-export function isWerewolfSnapshot(game: { phase: string }, room: PublicRoomMeta): game is WerewolfSnapshot {
-  return room.gameId === 'one-night-werewolf' && 'publicNightSchedule' in game;
 }

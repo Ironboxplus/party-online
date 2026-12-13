@@ -35,6 +35,8 @@ export const ERROR_CODES = [
   'VOTE_ALREADY_SUBMITTED',
   'VOICE_NOT_CONFIGURED',
   'VOICE_TOKEN_FAILED',
+  'RATE_LIMITED',
+  'SERVER_BUSY',
   'INTERNAL_ERROR',
 ] as const;
 
@@ -71,6 +73,8 @@ export const ERROR_MESSAGES: Record<ErrorCode, string> = {
   VOTE_ALREADY_SUBMITTED: '你已完成本局投票，不能重复修改',
   VOICE_NOT_CONFIGURED: '服务端暂未配置语音服务，游戏对局不受影响',
   VOICE_TOKEN_FAILED: '语音令牌签发失败，请稍后重试',
+  RATE_LIMITED: '操作过于频繁，请稍后再试',
+  SERVER_BUSY: '当前服务器房间数已达上限，请稍后再试',
   INTERNAL_ERROR: '服务器处理请求时出现异常，请稍后重试',
 };
 
