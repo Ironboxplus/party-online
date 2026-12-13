@@ -1,5 +1,12 @@
+import {
+  browserIceConfiguration,
+  type ConnectionRoute,
+  type IceServerConfig,
+} from '@online/webrtc';
+
 /**
- * 语音发言权与开麦失败的纯规则（不依赖 livekit-client 运行时，便于单测、也不打断懒加载分包）。
+ * 语音发言权、开麦失败与 LiveKit RTCConfiguration 的纯规则
+ * （不依赖 livekit-client 运行时，便于单测、也不打断懒加载分包）。
  */
 
 /**
@@ -44,4 +51,36 @@ export function micFailureOf(err: unknown): MicFailure {
     return { textZh: '没有找到可用的麦克风设备，已为你保持闭麦', permanent: true };
   }
   return { textZh: '暂时无法开启麦克风，已保留你的开麦意愿，语音重连后会自动重试', permanent: false };
+}
+
+/** 浏览器 RTCIceServer 不再声明 credentialType，按 DOM 类型投影。 */
+export function toRtcIceServers(servers: readonly IceServerConfig[]): RTCIceServer[] {
+  return servers.map((s) => {
+    const out: RTCIceServer = { urls: s.urls };
+    if (s.username !== undefined) out.username = s.username;
+    if (s.credential !== undefined) out.credential = s.credential;
+    return out;
+  });
+}
+
+/**
+ * 组装传给 LiveKit SDK 的 RTCConfiguration：
+ * - 仅当控制面显式下发 ICE 服务器或用户强制选择「直连(direct)」时才设置 `iceServers`；
+ * - 当 `servers` 为空且线路为 `auto` / `relay` 时省略 `iceServers`（保持 `undefined`），
+ *   避免传空数组 `[]` 屏蔽 LiveKit SFU `JoinResponse.iceServers` 下发的内置 TURN/TLS 凭证。
+ */
+export function buildLiveKitRtcConfig(
+  route: ConnectionRoute,
+  servers: readonly IceServerConfig[],
+): RTCConfiguration {
+  const iceConfig = browserIceConfiguration(route, servers);
+  if (iceConfig.iceServers.length > 0 || route === 'direct') {
+    return {
+      iceServers: toRtcIceServers(iceConfig.iceServers),
+      iceTransportPolicy: iceConfig.iceTransportPolicy,
+    };
+  }
+  return {
+    iceTransportPolicy: iceConfig.iceTransportPolicy,
+  };
 }

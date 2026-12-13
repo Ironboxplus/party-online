@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { PROTO_TRACK_SOURCE_MICROPHONE, micFailureOf, micPublishAllowed } from '../src/voice/voice-rules';
+import {
+  PROTO_TRACK_SOURCE_MICROPHONE,
+  buildLiveKitRtcConfig,
+  micFailureOf,
+  micPublishAllowed,
+} from '../src/voice/voice-rules';
 
 const CAMERA = 1;
 const SCREEN_SHARE = 3;
@@ -44,5 +49,38 @@ describe('开麦失败分类', () => {
       expect(f.permanent).toBe(false);
       expect(f.textZh).toContain('保留');
     }
+  });
+});
+
+describe('LiveKit RTCConfiguration 构造', () => {
+  it('控制面未下发 ICE 且为 auto 模式时省略 iceServers，允许接收 LiveKit SFU 内置 TURN', () => {
+    const cfg = buildLiveKitRtcConfig('auto', []);
+    expect(cfg.iceTransportPolicy).toBe('all');
+    expect('iceServers' in cfg).toBe(false);
+  });
+
+  it('用户选择 direct 直连时显式传空数组以禁用中继', () => {
+    const cfg = buildLiveKitRtcConfig('direct', []);
+    expect(cfg.iceTransportPolicy).toBe('all');
+    expect(cfg.iceServers).toEqual([]);
+  });
+
+  it('控制面下发自定义 STUN/TURN 时按线路过滤并透传', () => {
+    const servers = [
+      { urls: 'stun:stun.example.org:3478' },
+      { urls: 'turns:turn.example.org:443?transport=tcp', username: 'u', credential: 'p' },
+    ];
+    expect(buildLiveKitRtcConfig('auto', servers)).toEqual({
+      iceTransportPolicy: 'all',
+      iceServers: servers,
+    });
+    expect(buildLiveKitRtcConfig('direct', servers)).toEqual({
+      iceTransportPolicy: 'all',
+      iceServers: [{ urls: 'stun:stun.example.org:3478' }],
+    });
+    expect(buildLiveKitRtcConfig('relay', servers)).toEqual({
+      iceTransportPolicy: 'relay',
+      iceServers: servers,
+    });
   });
 });

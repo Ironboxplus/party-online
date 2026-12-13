@@ -13,7 +13,6 @@
  * - 重连、发言许可变化、手动换线与 ICE 切路写入监控台时间线；导出诊断快照一律经 @online/webrtc 脱敏。
  */
 import {
-  browserIceConfiguration,
   buildSanitizedDiagnosticsExport,
   CONNECTION_ROUTE_LABELS_ZH,
   createVoiceSessionObserverState,
@@ -32,7 +31,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { copyText, downloadTextFile } from '../lib/clipboard';
 import { fetchVoiceEnabled, requestVoiceToken } from '../net/api';
 import type { LiveKitSession } from './livekit-runtime';
-import { micFailureOf } from './voice-rules';
+import { buildLiveKitRtcConfig, micFailureOf } from './voice-rules';
 import { EMPTY_STATS_STATE, stepVoiceStats, type DebugLatestStats, type TrackStatsReport } from './voice-stats';
 import { VoiceStatsStore } from './voice-stats-store';
 
@@ -122,16 +121,6 @@ declare global {
 }
 
 const STATS_INTERVAL_MS = 1_000;
-
-/** 浏览器 RTCIceServer 不再声明 credentialType，按 DOM 类型投影。 */
-function toRtcIceServers(servers: readonly IceServerConfig[]): RTCIceServer[] {
-  return servers.map((s) => {
-    const out: RTCIceServer = { urls: s.urls };
-    if (s.username !== undefined) out.username = s.username;
-    if (s.credential !== undefined) out.credential = s.credential;
-    return out;
-  });
-}
 
 /** 观察状态机对遥测等事件总会返回新对象；字段全部相同则视为未变化，避免无意义的整树重渲染。 */
 function sameObserverState(a: VoiceSessionObserverState, b: VoiceSessionObserverState): boolean {
@@ -317,11 +306,7 @@ export function useLiveKitVoice(params: UseLiveKitVoiceParams): LiveKitVoice {
         return;
       }
       setRelayAvailable(relayRouteAvailable(ice));
-      const iceConfig = browserIceConfiguration(route, ice);
-      const rtcConfig: RTCConfiguration = {
-        iceServers: toRtcIceServers(iceConfig.iceServers),
-        iceTransportPolicy: iceConfig.iceTransportPolicy,
-      };
+      const rtcConfig = buildLiveKitRtcConfig(route, ice);
 
       const runtime = await import('./livekit-runtime');
       if (cancelled) return;
