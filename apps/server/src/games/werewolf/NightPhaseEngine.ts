@@ -13,6 +13,7 @@
 
 import crypto from 'node:crypto';
 import {
+  CENTER_SEAT_IDS,
   ERROR_MESSAGES,
   ROLE_DICTIONARY,
   SEAT_LABELS_ZH,
@@ -50,12 +51,18 @@ export interface NightPhaseEngineCallbacks {
 export class NightPhaseEngine {
   private readonly state: WerewolfRoundState;
   private readonly callbacks: NightPhaseEngineCallbacks;
+  private readonly rng: () => number;
   private phaseTimer: ReturnType<typeof setTimeout> | null = null;
   private destroyed = false;
 
-  constructor(state: WerewolfRoundState, callbacks: NightPhaseEngineCallbacks) {
+  constructor(
+    state: WerewolfRoundState,
+    callbacks: NightPhaseEngineCallbacks,
+    rng: () => number = Math.random,
+  ) {
     this.state = state;
     this.callbacks = callbacks;
+    this.rng = rng;
   }
 
   start(): void {
@@ -182,6 +189,31 @@ export class NightPhaseEngine {
     // 无论场上 0/1/2 名行动者、无论是否提前提交，均严格走满固定公开时长
     this.phaseTimer = setTimeout(() => {
       this.phaseTimer = null;
+      // 酒鬼按官方规则必须盲换 1 张中央牌：超时未操作时由服务端随机选 1 张中央牌执行盲换
+      if (entry.phaseId === 'PHASE_DRUNK') {
+        for (const drunkId of entry.eligiblePlayerIds) {
+          if (!entry.submittedPlayerIds.has(drunkId)) {
+            const mySeatId = this.state.playerSeatMap.get(drunkId);
+            if (mySeatId) {
+              const randomCenter =
+                CENTER_SEAT_IDS[
+                  Math.floor(this.rng() * CENTER_SEAT_IDS.length)
+                ] ?? 'CENTER_0';
+              this.handleDrunkAction(
+                entry,
+                drunkId,
+                mySeatId,
+                {
+                  actionType: 'SWAP_WITH_CENTER_BLIND',
+                  targetSeatId: randomCenter,
+                },
+                Date.now(),
+              );
+              entry.submittedPlayerIds.add(drunkId);
+            }
+          }
+        }
+      }
       // 失眠者是夜晚最后一个唤醒角色：若未主动点击查验，在阶段结束瞬间自动补发其当前席位底牌
       if (entry.phaseId === 'PHASE_INSOMNIAC') {
         for (const insomniacId of entry.eligiblePlayerIds) {
@@ -253,8 +285,15 @@ export class NightPhaseEngine {
 
     const now = Date.now();
 
-    // 所有合法行动者均可选择 SKIP_ACTION
+    // 所有合法行动者均可选择 SKIP_ACTION（唯独酒鬼规则强制必须盲换中央牌，不可跳过）
     if (action.actionType === 'SKIP_ACTION') {
+      if (entry.phaseId === 'PHASE_DRUNK') {
+        return {
+          ok: false,
+          code: 'WRONG_ACTION_TYPE',
+          messageZh: '酒鬼夜晚必须与 1 张中央底牌盲换，不能跳过',
+        };
+      }
       entry.submittedPlayerIds.add(playerId);
       this.appendKnowledge(playerId, {
         id: crypto.randomUUID(),

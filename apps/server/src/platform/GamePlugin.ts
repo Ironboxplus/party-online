@@ -94,6 +94,13 @@ export interface GamePluginSession {
   getMediaPolicy(): MediaPolicy;
   /** 可选钩子：返回指定成员的独立实时音视频策略（如经典狼人杀死者 DEAD_SPECTATOR_MUTE）；缺省回退至房间策略。 */
   getMemberMediaPolicy?(playerId: string): MediaPolicy;
+  /** 可选钩子：过滤/清洗或拦截房间公屏文字聊天（如你画我猜防剧透自动打码）。 */
+  sanitizeRoomChat?(
+    playerId: string,
+    content: string,
+  ):
+    | { readonly allow: true; readonly content: string }
+    | { readonly allow: false; readonly code: ErrorCode; readonly messageZh: string };
   /** 可选钩子：新成员在大厅加入后通知插件。 */
   onMemberJoined?(playerId: string): void;
   /** 可选钩子：成员离开房间后通知插件。 */

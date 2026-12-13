@@ -157,6 +157,9 @@ export function resolveWerewolfRound(
   const tannerDied = deadSeatIds.some(
     (sid) => state.seats.get(sid)?.currentRoleId === 'TANNER',
   );
+  const minionDied = deadSeatIds.some(
+    (sid) => state.seats.get(sid)?.currentRoleId === 'MINION',
+  );
   const nonMinionDied = deadSeatIds.some(
     (sid) => state.seats.get(sid)?.currentRoleId !== 'MINION',
   );
@@ -181,8 +184,8 @@ export function resolveWerewolfRound(
       winningTeams.push('STRAT_WEREWOLF');
     }
   } else if (minionInPlay) {
-    // 场上无狼但有爪牙：无皮匠出局且有非爪牙玩家出局时，爪牙代表狼人阵营胜
-    if (!nobodyDied && nonMinionDied && !tannerDied) {
+    // 场上无狼但有爪牙：爪牙本人必须存活，且无皮匠出局、且有非爪牙玩家出局时，爪牙代表狼人阵营胜
+    if (!nobodyDied && !minionDied && nonMinionDied && !tannerDied) {
       winningTeams.push('STRAT_WEREWOLF');
     }
   }
@@ -220,7 +223,7 @@ export function resolveWerewolfRound(
       : '';
 
   let summaryZh: string;
-  if (tannerDied && wolfDied) {
+  if (tannerDied && winningTeams.includes('STRAT_VILLAGE')) {
     summaryZh = `皮匠与好人阵营同胜！${deadNames}同时出局${hunterNote}，狼人阵营落败。`;
   } else if (tannerDied) {
     summaryZh = `皮匠阵营独赢！${deadNames}成功求死出局${hunterNote}，好人与狼人双双落败。`;

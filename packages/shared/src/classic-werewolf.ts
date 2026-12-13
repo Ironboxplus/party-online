@@ -114,7 +114,8 @@ export const CLASSIC_ROLE_DICTIONARY: Record<
 };
 
 export const CLASSIC_WEREWOLF_PRESETS: Record<number, readonly ClassicRoleId[]> = {
-  6: ['WEREWOLF', 'WEREWOLF', 'SEER', 'WITCH', 'HUNTER', 'VILLAGER'],
+  // 6 人经典预设：2 狼 2 神 2 民，避免首夜刀唯一平民直接零发言终局
+  6: ['WEREWOLF', 'WEREWOLF', 'SEER', 'WITCH', 'VILLAGER', 'VILLAGER'],
   7: [
     'WEREWOLF',
     'WEREWOLF',

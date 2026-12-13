@@ -405,5 +405,107 @@ describe('一夜终极狼人杀 3–10 人全 11 角色扩展测试', () => {
       .resolutionResult!;
     expect(res2.winningTeams).toEqual(['STRAT_WEREWOLF']);
     expect(res2.winnerPlayerIds).toEqual([r2.players[0]!.playerId]);
+
+    // P1-3 子场景 3：无狼有爪牙且爪牙(SEAT_0)与平民(SEAT_1)同得 2 票同时出局 -> 死者爪牙不得获胜（winningTeams=[]）！
+    const srv3 = await bootOneNightServer(dealNoWolf, 35);
+    const r3 = await setupNPlayerRoom(srv3.info.wsUrl, 4);
+    r3.players[0]!.client.send({ event: 'start_game', commandId: cmdId() });
+    const d3 = await r3.players[0]!.client.waitForPhase('DAY');
+    for (let i = 0; i < 3; i++) {
+      r3.players[i]!.client.send({
+        event: 'ready_to_vote',
+        commandId: cmdId(),
+        roundId: d3.game.roundId!,
+      });
+    }
+    await r3.players[0]!.client.waitForPhase('VOTING');
+    // SEAT_0 (爪牙) 2 票, SEAT_1 (民) 2 票 -> 双双出局
+    const bothDieVotes: SeatId[] = ['SEAT_1', 'SEAT_0', 'SEAT_0', 'SEAT_1'];
+    for (let i = 0; i < 4; i++) {
+      r3.players[i]!.client.send({
+        event: 'submit_vote',
+        commandId: cmdId(),
+        roundId: d3.game.roundId!,
+        targetSeatId: bothDieVotes[i]!,
+      });
+    }
+    const res3 = (await r3.players[0]!.client.waitForPhase('RESOLUTION')).game
+      .resolutionResult!;
+    expect(res3.deadSeatIds).toEqual(['SEAT_0', 'SEAT_1']);
+    expect(res3.winningTeams).toEqual([]);
+    expect(res3.winnerPlayerIds).toEqual([]);
+  }, 15_000);
+
+  it('P1-4：酒鬼夜晚禁止 SKIP_ACTION，且超时未操作时服务端自动随机盲换 1 张中央牌', async () => {
+    const dealDrunk: RoleId[] = [
+      'DRUNK',
+      'WEREWOLF',
+      'VILLAGER',
+      'SEER',
+      'WEREWOLF',
+      'ROBBER',
+    ];
+    const { info } = await bootOneNightServer(dealDrunk, 250);
+    const { players } = await setupNPlayerRoom(info.wsUrl, 3);
+
+    players[0]!.client.send({ event: 'start_game', commandId: cmdId() });
+    const drunkSnap = await players[0]!.client.waitForPhase(
+      'NIGHT',
+      'PHASE_DRUNK',
+    );
+    expect(drunkSnap.game.myActionWindow?.allowedActionTypes).toEqual([
+      'SWAP_WITH_CENTER_BLIND',
+    ]);
+
+    // 尝试跳过酒鬼换牌 -> WRONG_ACTION_TYPE 拒绝
+    const skipCmd = cmdId();
+    players[0]!.client.send({
+      event: 'submit_night_action',
+      commandId: skipCmd,
+      roundId: drunkSnap.game.roundId!,
+      phaseId: 'PHASE_DRUNK',
+      action: { actionType: 'SKIP_ACTION' },
+    });
+    const skipErr = await players[0]!.client.waitForEvent(
+      (e): e is Extract<ServerEvent, { event: 'command_error' }> =>
+        e.event === 'command_error' && e.commandId === skipCmd,
+    );
+    expect(skipErr.code).toBe('WRONG_ACTION_TYPE');
+
+    // 不提交动作等待超时 -> 自动随机盲换 1 张中央牌并记录知识与 swapHistory
+    const daySnap = await players[0]!.client.waitForPhase('DAY');
+    expect(
+      daySnap.game.myPrivateKnowledge.some((k) => k.kind === 'DRUNK_SWAP'),
+    ).toBe(true);
+
+    const roundId = daySnap.game.roundId!;
+    players[0]!.client.send({ event: 'ready_to_vote', commandId: cmdId(), roundId });
+    players[1]!.client.send({ event: 'ready_to_vote', commandId: cmdId(), roundId });
+    await players[0]!.client.waitForPhase('VOTING');
+    players[0]!.client.send({
+      event: 'submit_vote',
+      commandId: cmdId(),
+      roundId,
+      targetSeatId: 'SEAT_1',
+    });
+    players[1]!.client.send({
+      event: 'submit_vote',
+      commandId: cmdId(),
+      roundId,
+      targetSeatId: 'SEAT_0',
+    });
+    players[2]!.client.send({
+      event: 'submit_vote',
+      commandId: cmdId(),
+      roundId,
+      targetSeatId: 'SEAT_1',
+    });
+    const res = (await players[0]!.client.waitForPhase('RESOLUTION')).game
+      .resolutionResult!;
+    expect(res.swapHistory).toHaveLength(1);
+    expect(res.swapHistory[0]?.actorInitialRole).toBe('DRUNK');
+    expect(res.finalBoard.find((s) => s.seatId === 'SEAT_0')?.finalRoleId).not.toBe(
+      'DRUNK',
+    );
   }, 15_000);
 });

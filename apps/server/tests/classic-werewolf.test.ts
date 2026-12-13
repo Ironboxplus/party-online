@@ -773,4 +773,160 @@ describe('经典多夜狼人杀（classic-werewolf）6–12 人完整规则测�
       backIdx,
     );
   }, 20_000);
+
+  it('P1-2/P1-5/P1-6/P1-7/P1-8：6人默认2狼2神2民、狼聊限频、多数空刀生效、女巫死后仍走女巫步防侧信道、胜负已定跳过警徽移交', async () => {
+    // 使用默认 6 人预设（2 狼 + 预 + 女 + 2 民）
+    const deal: ClassicRoleId[] = [
+      'WEREWOLF',
+      'WEREWOLF',
+      'SEER',
+      'WITCH',
+      'VILLAGER',
+      'VILLAGER',
+    ];
+    const { info } = await bootClassicServer({
+      defaultEnableSheriff: true,
+      timing: {
+        nightStepDurationMs: 400,
+        sheriffSignupDurationMs: 2_000,
+        sheriffVoteDurationMs: 2_000,
+        dawnDurationMs: 50,
+        dayDiscussDurationMs: 5_000,
+        dayVoteDurationMs: 5_000,
+      },
+      fixedDealProvider: () => deal,
+    });
+    const { players } = await setupClassicRoom(info.wsUrl, 6);
+
+    // 验证 P1-7：默认 6 人板子恰好是 2 狼 2 神 2 民
+    const lobbySnap = await players[0]!.client.waitForGameState(
+      (g) => g.phase === 'LOBBY',
+    );
+    expect(lobbySnap.deck).toEqual([
+      'WEREWOLF',
+      'WEREWOLF',
+      'SEER',
+      'WITCH',
+      'VILLAGER',
+      'VILLAGER',
+    ]);
+
+    players[0]!.client.sendGameCommand('start_round', { enableSheriff: true });
+    const n1 = await players[0]!.client.waitForGameState(
+      (g) => g.phase === 'NIGHT' && g.nightStep === 'WOLF_GUARD_SEER',
+    );
+    const roundId = n1.roundId!;
+
+    // P1-2：狼聊 3 秒内最多 5 条，第 6 条返 RATE_LIMITED
+    for (let i = 0; i < 5; i++) {
+      players[0]!.client.sendGameCommand('wolf_chat', {
+        roundId,
+        content: `狼聊消息${i}`,
+      });
+    }
+    const sixthWolfChat = players[0]!.client.sendGameCommand('wolf_chat', {
+      roundId,
+      content: '第6条刷屏',
+    });
+    const wolfRateErr = await players[0]!.client.waitFor<
+      Extract<PlatformServerEvent, { event: 'command_error' }>
+    >((e) => e.event === 'command_error' && e.commandId === sixthWolfChat);
+    expect(wolfRateErr.code).toBe('RATE_LIMITED');
+
+    // P1-6：2 狼全投空刀(null) -> 空刀生效，平安夜！
+    players[0]!.client.sendGameCommand('wolf_kill', {
+      roundId,
+      targetPlayerId: null,
+    });
+    players[1]!.client.sendGameCommand('wolf_kill', {
+      roundId,
+      targetPlayerId: null,
+    });
+    players[2]!.client.sendGameCommand('seer_check', {
+      roundId,
+      targetPlayerId: players[0]!.playerId,
+    });
+    const witchStep1 = await players[3]!.client.waitForGameState(
+      (g) => g.phase === 'NIGHT' && g.nightStep === 'WITCH',
+    );
+    expect(witchStep1.witchInfo?.tonightWolfTargetId).toBeNull();
+    players[3]!.client.sendGameCommand('witch_action', {
+      roundId,
+      useAntidote: false,
+      poisonTargetId: null,
+    });
+
+    // 警长竞选：仅 P2(预言家) 上警 -> 直接当选警长
+    await players[0]!.client.waitForGameState(
+      (g) => g.phase === 'SHERIFF_ELECTION' && g.sheriffStep === 'SIGNUP',
+    );
+    players[2]!.client.sendGameCommand('sheriff_signup', { roundId, run: true });
+    for (const idx of [0, 1, 3, 4, 5]) {
+      players[idx]!.client.sendGameCommand('sheriff_signup', {
+        roundId,
+        run: false,
+      });
+    }
+
+    await players[0]!.client.waitForGameState((g) => g.phase === 'DAY_DISCUSS');
+
+    // 第 1 天公投放逐女巫 P3（检验 P1-5：第 2 夜女巫已死仍需走满 WITCH 等待步！）
+    for (const idx of [0, 1, 2, 4]) {
+      players[idx]!.client.sendGameCommand('ready_to_vote', {
+        roundId,
+        ready: true,
+      });
+    }
+    await players[0]!.client.waitForGameState((g) => g.phase === 'DAY_VOTE');
+    const n2Idx = players[0]!.client.frames.length;
+    for (const idx of [0, 1, 2, 4, 5]) {
+      players[idx]!.client.sendGameCommand('submit_vote', {
+        roundId,
+        targetPlayerId: players[3]!.playerId,
+      });
+    }
+    players[3]!.client.sendGameCommand('submit_vote', {
+      roundId,
+      targetPlayerId: players[0]!.playerId,
+    });
+
+    // 第 2 夜：女巫已死，双狼刀警长预言家 P2（将导致屠神直接终局！）
+    await players[0]!.client.waitForGameState(
+      (g) => g.phase === 'NIGHT' && g.dayNumber === 2,
+      n2Idx,
+    );
+    players[0]!.client.sendGameCommand('wolf_kill', {
+      roundId,
+      targetPlayerId: players[2]!.playerId,
+    });
+    players[1]!.client.sendGameCommand('wolf_kill', {
+      roundId,
+      targetPlayerId: players[2]!.playerId,
+    });
+    players[2]!.client.sendGameCommand('seer_check', {
+      roundId,
+      targetPlayerId: players[1]!.playerId,
+    });
+
+    // P1-5 断言：即便女巫已出局，仍必须切入 nightStep === 'WITCH' 走满等待时长，绝不瞬切天亮泄露！
+    await players[0]!.client.waitForGameState(
+      (g) =>
+        g.phase === 'NIGHT' && g.dayNumber === 2 && g.nightStep === 'WITCH',
+      n2Idx,
+    );
+
+    // P1-8 断言：天亮后预言家警长 P2 死亡即达成屠神（神职全灭），直接进入 GAME_OVER，绝不进入无意义的 SHERIFF_TRANSFER！
+    const over = await players[0]!.client.waitForGameState(
+      (g) => g.phase === 'GAME_OVER',
+      n2Idx,
+    );
+    expect(over.gameOver?.winner).toBe('WEREWOLF');
+    const sawPointlessTransfer = players[0]!.client.frames
+      .slice(n2Idx)
+      .some(
+        (f) =>
+          f.event === 'public_phase_changed' && f.phase === 'SHERIFF_TRANSFER',
+      );
+    expect(sawPointlessTransfer).toBe(false);
+  }, 15_000);
 });

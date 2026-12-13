@@ -104,6 +104,7 @@ interface ClassicRoundState {
   // 夜晚临时状态
   readonly wolfKillVotes: Map<string, string | null>;
   readonly wolfChatMessages: ClassicWolfChatMessage[];
+  readonly wolfChatTimestampsByPlayer: Map<string, number[]>;
   tonightWolfTargetId: string | null;
   guardLastProtectedId: string | null;
   tonightGuardTargetId: string | null;
@@ -145,6 +146,9 @@ interface ClassicRoundState {
 }
 
 const MAX_WOLF_CHAT_MESSAGES = 60;
+const WOLF_CHAT_RATE_WINDOW_MS = 3_000;
+const WOLF_CHAT_RATE_MAX_MESSAGES = 5;
+const WOLF_EMPTY_KILL_SENTINEL = '__EMPTY__';
 
 function shuffleWithRng<T>(items: readonly T[], rng: () => number): T[] {
   const copy = [...items];
@@ -367,6 +371,7 @@ export class ClassicWerewolfSession {
       playerOrder,
       wolfKillVotes: new Map(),
       wolfChatMessages: [],
+      wolfChatTimestampsByPlayer: new Map(),
       tonightWolfTargetId: null,
       guardLastProtectedId: null,
       tonightGuardTargetId: null,
@@ -461,12 +466,29 @@ export class ClassicWerewolfSession {
       };
     }
 
+    // 狼队私聊独立滑动窗口限频（3 秒最多 5 条）
+    const now = Date.now();
+    const cutoff = now - WOLF_CHAT_RATE_WINDOW_MS;
+    const recent = (state.wolfChatTimestampsByPlayer.get(playerId) ?? []).filter(
+      (ts) => ts > cutoff,
+    );
+    if (recent.length >= WOLF_CHAT_RATE_MAX_MESSAGES) {
+      state.wolfChatTimestampsByPlayer.set(playerId, recent);
+      return {
+        ok: false,
+        code: 'RATE_LIMITED',
+        messageZh: ERROR_MESSAGES.RATE_LIMITED,
+      };
+    }
+    recent.push(now);
+    state.wolfChatTimestampsByPlayer.set(playerId, recent);
+
     const msg: ClassicWolfChatMessage = {
       id: crypto.randomUUID(),
       playerId,
       nickname: this.memberNickname(playerId),
       content,
-      sentAt: Date.now(),
+      sentAt: now,
     };
     state.wolfChatMessages.push(msg);
     if (state.wolfChatMessages.length > MAX_WOLF_CHAT_MESSAGES) {
@@ -702,24 +724,36 @@ export class ClassicWerewolfSession {
       return;
     }
 
+    // P1-6：将空刀（null）纳入同一票池参与多数竞争；多个并列最高票用 rng 随机破平
     const tally = new Map<string, number>();
     for (const target of state.wolfKillVotes.values()) {
-      if (target !== null) {
-        tally.set(target, (tally.get(target) ?? 0) + 1);
-      }
+      const key = target ?? WOLF_EMPTY_KILL_SENTINEL;
+      tally.set(key, (tally.get(key) ?? 0) + 1);
     }
-    let bestTarget: string | null = null;
+
     let bestCount = 0;
-    for (const [tid, count] of tally.entries()) {
+    const topKeys: string[] = [];
+    for (const [key, count] of tally.entries()) {
       if (count > bestCount) {
         bestCount = count;
-        bestTarget = tid;
+        topKeys.length = 0;
+        topKeys.push(key);
+      } else if (count === bestCount) {
+        topKeys.push(key);
       }
     }
-    state.tonightWolfTargetId = bestTarget;
 
-    const aliveWitch = this.getAlivePlayersByRole('WITCH')[0];
-    if (!aliveWitch) {
+    const chosenKey =
+      topKeys.length === 0
+        ? WOLF_EMPTY_KILL_SENTINEL
+        : topKeys.length === 1
+          ? topKeys[0]!
+          : topKeys[Math.floor(this.rng() * topKeys.length)]!;
+    state.tonightWolfTargetId =
+      chosenKey === WOLF_EMPTY_KILL_SENTINEL ? null : chosenKey;
+
+    // P1-5：只要本局板子包含女巫，即便女巫已出局也照常走女巫等待步，消除“瞬切天亮暴露女巫已死”侧信道
+    if (!state.deck.includes('WITCH')) {
       this.resolveNightOutcomes();
       return;
     }
@@ -1182,6 +1216,14 @@ export class ClassicWerewolfSession {
           this.processDeathInterruptsOrContinue();
         }
       });
+      return;
+    }
+
+    // P1-8：处理完猎人开枪后、进入警徽移交前先判定胜负；若胜负已定直接终局，避免无意义移交警徽
+    const earlyWinCheck = this.evaluateWinCondition(state);
+    if (earlyWinCheck) {
+      state.pendingSheriffTransferFromId = null;
+      this.enterGameOver(earlyWinCheck.winner, earlyWinCheck.reasonZh);
       return;
     }
 
@@ -1820,7 +1862,8 @@ export class ClassicWerewolfSession {
       : [];
 
     const wolfKillVotes: Record<string, string | null> = {};
-    if (isWolf && state.phase === 'NIGHT') {
+    // P2-2：仅存活狼人在夜晚可见实时刀口投票，已出局狼人不再获得死后新增暗信息
+    if (isWolf && me?.alive === true && state.phase === 'NIGHT') {
       for (const [wid, target] of state.wolfKillVotes.entries()) {
         wolfKillVotes[wid] = target;
       }

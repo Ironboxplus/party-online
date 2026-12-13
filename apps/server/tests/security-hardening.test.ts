@@ -755,5 +755,28 @@ describe('P0/P1 安全加固与高可用回归测试', () => {
       Extract<PlatformServerEvent, { event: 'command_ack' }>
     >((e) => e.event === 'command_ack' && e.commandId === guesserFirstCmd);
     expect(dedupAck.deduplicated).toBe(true);
+
+    // P1-2：公屏文字聊天独立滑动窗口限频（3 秒最多 5 条，第 6 条返 RATE_LIMITED）
+    for (let i = 0; i < 5; i++) {
+      reconWs.ws.send(
+        JSON.stringify({
+          event: 'send_room_chat',
+          commandId: cmdId(),
+          content: `公屏发言${i}`,
+        }),
+      );
+    }
+    const sixthChatCmd = cmdId();
+    reconWs.ws.send(
+      JSON.stringify({
+        event: 'send_room_chat',
+        commandId: sixthChatCmd,
+        content: '第6条公屏刷屏',
+      }),
+    );
+    const chatRateErr = await reconWs.waitFor<
+      Extract<PlatformServerEvent, { event: 'command_error' }>
+    >((e) => e.event === 'command_error' && e.commandId === sixthChatCmd);
+    expect(chatRateErr.code).toBe('RATE_LIMITED');
   });
 });

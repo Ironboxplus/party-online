@@ -11,19 +11,20 @@ import { cn } from '../lib/utils';
 import { ROOM_CHAT_MAX_LENGTH } from '../net/platform-client';
 
 /**
- * 未读计数：以「最后看过的消息发送时间」为界，只统计别人发的消息。
+ * 未读计数：以「最后看过的那条消息 id」为界，只统计其后别人发的消息。
+ * 列表由 mergeById 按发送时间稳定排序（同毫秒按到达顺序），因此按位置划界不会漏掉与已读消息同毫秒的新消息；
+ * 已读消息若因上限被裁掉，剩下的都比它新，全部计入。
  * 状态放在房间壳层（舞台切换 / 懒加载重挂载时不丢失）；面板打开期间持续标记已读。
  */
 export function useRoomChatUnread(messages: readonly RoomChatMessage[], selfId: string | null, open: boolean): number {
-  const latest = messages.length > 0 ? (messages[messages.length - 1]?.sentAt ?? 0) : 0;
-  const [seenAt, setSeenAt] = useState(latest);
+  const latestId = messages[messages.length - 1]?.id ?? null;
+  const [seenId, setSeenId] = useState<string | null>(latestId);
   useEffect(() => {
-    if (open) setSeenAt((prev) => Math.max(prev, latest));
-  }, [open, latest]);
+    if (open && latestId !== null) setSeenId(latestId);
+  }, [open, latestId]);
   if (open) return 0;
-  let n = 0;
-  for (const m of messages) if (m.sentAt > seenAt && m.playerId !== selfId) n += 1;
-  return n;
+  const seenIndex = seenId === null ? -1 : messages.findIndex((m) => m.id === seenId);
+  return messages.slice(seenIndex + 1).filter((m) => m.playerId !== selfId).length;
 }
 
 const timeOf = (ms: number) => {

@@ -169,30 +169,34 @@ export class WerewolfSession {
     // 同步切换语音策略为夜晚全员禁言
     this.callbacks.onVoicePolicyRequired(false, 'NIGHT_MUTE');
 
-    const engine = new NightPhaseEngine(state, {
-      getMemberById: (playerId) =>
-        this.callbacks.getMembers().find((m) => m.playerId === playerId),
-      onPhaseOpened: (info) => {
-        this.callbacks.onPublicPhaseChanged({
-          roundId: info.roundId,
-          phase: 'NIGHT',
-          nightPhaseId: info.phaseId,
-          nightPhaseIndex: info.phaseIndex,
-          phaseStartedAt: info.startedAt,
-          phaseEndsAt: info.endsAt,
-        });
-        this.callbacks.onBroadcastSnapshots();
+    const engine = new NightPhaseEngine(
+      state,
+      {
+        getMemberById: (playerId) =>
+          this.callbacks.getMembers().find((m) => m.playerId === playerId),
+        onPhaseOpened: (info) => {
+          this.callbacks.onPublicPhaseChanged({
+            roundId: info.roundId,
+            phase: 'NIGHT',
+            nightPhaseId: info.phaseId,
+            nightPhaseIndex: info.phaseIndex,
+            phaseStartedAt: info.startedAt,
+            phaseEndsAt: info.endsAt,
+          });
+          this.callbacks.onBroadcastSnapshots();
+        },
+        onKnowledgeRecorded: (playerId, roundId, record) => {
+          this.callbacks.onKnowledgeRecorded(playerId, roundId, record);
+        },
+        onActorStateUpdated: (playerId) => {
+          this.callbacks.onSendSnapshotToPlayer(playerId);
+        },
+        onNightCompleted: () => {
+          this.enterDayPhase();
+        },
       },
-      onKnowledgeRecorded: (playerId, roundId, record) => {
-        this.callbacks.onKnowledgeRecorded(playerId, roundId, record);
-      },
-      onActorStateUpdated: (playerId) => {
-        this.callbacks.onSendSnapshotToPlayer(playerId);
-      },
-      onNightCompleted: () => {
-        this.enterDayPhase();
-      },
-    });
+      this.options.rng,
+    );
     this.nightEngine = engine;
     engine.start();
 

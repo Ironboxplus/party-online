@@ -37,8 +37,14 @@ export interface DeckConfigSheetProps<R extends string> {
   recommended: readonly R[];
   /** 服务端当前身份池。 */
   deck: readonly R[];
-  /** 需要的身份总数。 */
+  /** 当前房间人数需要的身份总数。 */
   target: number;
+  /** 身份总数对应的开局人数（一夜狼人杀要减去 3 个中央席）。 */
+  playersOf: (deckSize: number) => number;
+  /**
+   * 按草稿自身对应的人数校验（与服务端保存时的契约一致），
+   * 因此人没到齐时房主也能先保存其他人数的合法板子。
+   */
   validate: (draft: readonly R[]) => { valid: boolean; errorMessage: string | null };
   isHost: boolean;
   busy: boolean;
@@ -57,6 +63,13 @@ export function DeckConfigSheet<R extends string>(p: DeckConfigSheetProps<R>) {
 
   const draft = useMemo(() => expandDeck(order, counts), [order, counts]);
   const validation = p.validate(draft);
+  const fitsRoom = draft.length === p.target;
+  const draftPlayers = p.playersOf(draft.length);
+  const status = !validation.valid
+    ? presentServerText(validation.errorMessage ?? '当前配置不合法')
+    : fitsRoom
+      ? '配置合法'
+      : `已预配置为 ${draftPlayers} 人板子，满 ${draftPlayers} 人即可开局`;
   const changed = !sameDeck(draft, p.deck);
   const editable = p.isHost;
   const matched = p.presets.find((x) => sameDeck(x.roleIds, draft))?.key ?? null;
@@ -162,11 +175,15 @@ export function DeckConfigSheet<R extends string>(p: DeckConfigSheetProps<R>) {
 
           <footer className="flex shrink-0 flex-col gap-2 border-t border-ivory-200/10 px-4 pb-[max(12px,env(safe-area-inset-bottom))] pt-3">
             <div className="flex items-center justify-between gap-2 text-[12px]">
-              <span className={cn('tabular shrink-0 font-mono', draft.length === p.target ? 'text-speak' : 'text-warn')}>
+              <span className={cn('tabular shrink-0 font-mono', fitsRoom ? 'text-speak' : validation.valid ? 'text-ivory-200/70' : 'text-warn')}>
                 已选 {draft.length} / 需 {p.target}
               </span>
-              <span className={cn('min-w-0 truncate text-right', validation.valid ? 'text-ivory-200/60' : 'text-warn')} data-testid="role-config-status">
-                {validation.valid ? '配置合法' : presentServerText(validation.errorMessage ?? '当前配置不合法')}
+              <span
+                className={cn('min-w-0 truncate text-right', validation.valid ? 'text-ivory-200/60' : 'text-warn')}
+                data-testid="role-config-status"
+                title={status}
+              >
+                {status}
               </span>
             </div>
             {editable ? (

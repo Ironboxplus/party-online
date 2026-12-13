@@ -291,6 +291,18 @@ describe('你画我猜（draw-guess）插件端到端测试', () => {
     >((e) => e.event === 'command_error' && e.commandId === selfGuessCmd);
     expect(selfGuessErr.code).toBe('NOT_ELIGIBLE_ACTOR');
 
+    // 画手或玩家在 DRAWING 阶段通过房间公屏文字聊天发送答案词 -> 自动打码防剧透（P1-2）！
+    players[0]!.client.send({
+      event: 'send_room_chat',
+      commandId: cmdId(),
+      content: `悄悄提示：答案是${w1.text}！`,
+    });
+    const chatEv = await players[2]!.client.waitFor<
+      Extract<PlatformServerEvent, { event: 'room_chat_message' }>
+    >((e) => e.event === 'room_chat_message');
+    expect(chatEv.message.content).not.toContain(w1.text);
+    expect(chatEv.message.content).toContain('＊');
+
     // 猜词乙发送含答案子串的未命中文本 -> 自动打码防剧透！
     players[1]!.client.sendGameCommand('submit_guess', {
       roundId,

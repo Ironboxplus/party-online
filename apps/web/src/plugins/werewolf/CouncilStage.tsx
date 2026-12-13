@@ -111,8 +111,14 @@ function useAnchors(ref: RefObject<HTMLDivElement | null>, signature: string) {
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     el.querySelectorAll("[data-seat],[data-anchor='dais']").forEach((n) => ro.observe(n));
-    void document.fonts?.ready.then(measure);
-    return () => ro.disconnect();
+    let cancelled = false;
+    void document.fonts?.ready.then(() => {
+      if (!cancelled) measure();
+    });
+    return () => {
+      cancelled = true;
+      ro.disconnect();
+    };
   }, [ref, signature]);
   return boxes;
 }

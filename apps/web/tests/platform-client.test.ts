@@ -169,4 +169,10 @@ describe('服务端错误文案呈现', () => {
     expect(presentServerError('CANNOT_VOTE_CENTER', legacy)).toBe('不能投给中央席，请选择一名玩家');
     expect(presentServerError('NOT_A_CODE', legacy)).toBe('操作未能完成，请重试');
   });
+
+  it('身份池校验错误保留服务端针对经典 / 一夜的精确说明，只替换用词', () => {
+    const legacy = `狼人${String.fromCodePoint(0x724c)}最多只能配置 4 张`;
+    expect(presentServerError('INVALID_ROLE_CONFIG', legacy)).toBe('狼人身份最多只能配置 4 张');
+    expect(presentServerError('INVALID_ROLE_CONFIG', '9 人局必须恰好配置 9 张角色（当前 8 张）')).toBe('9 人局必须恰好配置 9 张角色（当前 8 张）');
+  });
 });

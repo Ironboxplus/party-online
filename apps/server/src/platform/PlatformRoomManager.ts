@@ -47,6 +47,8 @@ const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const DEFAULT_MAX_ROOMS = 500;
 const MAX_COMMAND_CACHE_PER_PLAYER = 128;
 const MAX_ROOM_CHAT_MESSAGES = 80;
+const CHAT_RATE_WINDOW_MS = 3_000;
+const CHAT_RATE_MAX_MESSAGES = 5;
 
 interface PublicMember {
   readonly playerId: string;
@@ -78,6 +80,8 @@ interface PublicRoom {
   mediaPolicy: MediaPolicy;
   /** 房间公共文字聊天环形缓冲（最近 80 条），断线重连自动恢复。 */
   readonly chatMessages: RoomChatMessage[];
+  /** 按成员 playerId 隔离的公屏发言滑动窗口时间戳（3 秒最多 5 条）。 */
+  readonly chatTimestampsByPlayer: Map<string, number[]>;
   /** 按成员 playerId 分桶的命令幂等缓存，避免高频画手把其他玩家的 commandId 挤出缓存。 */
   readonly commandAcksByPlayer: Map<string, Map<string, CachedCommandResult>>;
   hostDisconnectTimer: ReturnType<typeof setTimeout> | null;
@@ -618,6 +622,7 @@ export class PlatformRoomManager {
       lastActivityAt: now,
       mediaPolicy: { ...session.getMediaPolicy() },
       chatMessages: [],
+      chatTimestampsByPlayer: new Map<string, number[]>(),
       commandAcksByPlayer: new Map<string, Map<string, CachedCommandResult>>(),
       hostDisconnectTimer: null,
       session,
@@ -861,6 +866,7 @@ export class PlatformRoomManager {
       const wasHost = member.isHost;
       room.members.delete(ref.playerId);
       room.commandAcksByPlayer.delete(ref.playerId);
+      room.chatTimestampsByPlayer.delete(ref.playerId);
       room.session.onMemberLeft?.(ref.playerId);
 
       this.sendEvent(ws, {
@@ -987,7 +993,7 @@ export class PlatformRoomManager {
         messageZh: msg.muted ? '已设为闭麦' : '已设为开麦',
       };
     } else if (msg.event === 'send_room_chat') {
-      // 强安全联动：夜晚禁言或已出局亡灵（canPublishAudio === false）禁止公屏发消息，防场外报点
+      // 1) 强安全联动：夜晚禁言或已出局亡灵（canPublishAudio === false）禁止公屏发消息，防场外报点
       const effectivePolicy = this.resolveMemberMediaPolicy(
         room,
         member.playerId,
@@ -998,25 +1004,45 @@ export class PlatformRoomManager {
           code: 'CHAT_MUTED',
           messageZh: ERROR_MESSAGES.CHAT_MUTED,
         };
-      } else {
-        const chatMsg: RoomChatMessage = {
-          id: crypto.randomUUID(),
-          playerId: member.playerId,
-          nickname: member.nickname,
-          colorIndex: member.colorIndex,
-          content: msg.content,
-          sentAt: Date.now(),
+      } else if (!this.consumeChatRateSlot(room, member.playerId)) {
+        // 2) 独立滑动窗口限频（3 秒最多 5 条）防公屏刷屏
+        outcome = {
+          ok: false,
+          code: 'RATE_LIMITED',
+          messageZh: ERROR_MESSAGES.RATE_LIMITED,
         };
-        room.chatMessages.push(chatMsg);
-        if (room.chatMessages.length > MAX_ROOM_CHAT_MESSAGES) {
-          room.chatMessages.shift();
+      } else {
+        // 3) 可选插件级内容清洗/防剧透（如你画我猜绘图期公屏自动打码答案词）
+        const sanitized = room.session.sanitizeRoomChat
+          ? room.session.sanitizeRoomChat(member.playerId, msg.content)
+          : { allow: true as const, content: msg.content };
+
+        if (!sanitized.allow) {
+          outcome = {
+            ok: false,
+            code: sanitized.code,
+            messageZh: sanitized.messageZh,
+          };
+        } else {
+          const chatMsg: RoomChatMessage = {
+            id: crypto.randomUUID(),
+            playerId: member.playerId,
+            nickname: member.nickname,
+            colorIndex: member.colorIndex,
+            content: sanitized.content,
+            sentAt: Date.now(),
+          };
+          room.chatMessages.push(chatMsg);
+          if (room.chatMessages.length > MAX_ROOM_CHAT_MESSAGES) {
+            room.chatMessages.shift();
+          }
+          this.broadcastToRoom(room, {
+            event: 'room_chat_message',
+            roomCode: room.roomCode,
+            message: chatMsg,
+          });
+          outcome = { ok: true };
         }
-        this.broadcastToRoom(room, {
-          event: 'room_chat_message',
-          roomCode: room.roomCode,
-          message: chatMsg,
-        });
-        outcome = { ok: true };
       }
     } else {
       // 所有具体游戏命令统一通过插件 SPI 路由，异常由外层 try/catch 隔离为中文 INTERNAL_ERROR
@@ -1050,6 +1076,21 @@ export class PlatformRoomManager {
     }
   }
 
+  private consumeChatRateSlot(room: PublicRoom, playerId: string): boolean {
+    const now = Date.now();
+    const cutoff = now - CHAT_RATE_WINDOW_MS;
+    const recent = (room.chatTimestampsByPlayer.get(playerId) ?? []).filter(
+      (ts) => ts > cutoff,
+    );
+    if (recent.length >= CHAT_RATE_MAX_MESSAGES) {
+      room.chatTimestampsByPlayer.set(playerId, recent);
+      return false;
+    }
+    recent.push(now);
+    room.chatTimestampsByPlayer.set(playerId, recent);
+    return true;
+  }
+
   private resolveMemberMediaPolicy(
     room: PublicRoom,
     playerId: string,
@@ -1058,18 +1099,20 @@ export class PlatformRoomManager {
     if (!perMember) {
       return room.mediaPolicy;
     }
+    // 统一对齐至房间策略权威单调 updatedAt，杜绝同毫秒读取/Webhook 策略倒写
     return {
       ...perMember,
-      updatedAt: Math.max(perMember.updatedAt, room.mediaPolicy.updatedAt),
+      updatedAt: room.mediaPolicy.updatedAt,
     };
   }
 
   private applyMediaPolicy(room: PublicRoom, policy: MediaPolicy): void {
+    // 强制 updatedAt 严格单调递增（至少 +1），彻底消除同毫秒并发策略倒序覆盖
     const normalizedPolicy: MediaPolicy = {
       ...policy,
       updatedAt: Math.max(
         policy.updatedAt || Date.now(),
-        room.mediaPolicy.updatedAt,
+        room.mediaPolicy.updatedAt + 1,
       ),
     };
     room.mediaPolicy = normalizedPolicy;
@@ -1323,6 +1366,8 @@ export class PlatformRoomManager {
     } catch {
       // 隔离插件销毁异常，确保资源表完整释放
     }
+    this.voiceService?.clearRoomState(room.roomCode);
+    room.chatTimestampsByPlayer.clear();
     for (const memberId of room.members.keys()) {
       const ws = this.memberSockets.get(memberId);
       if (ws) {

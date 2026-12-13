@@ -807,6 +807,15 @@ export class LiveKitVoiceService {
     }
   }
 
+  /**
+   * 房间销毁时清理内存中的策略水位线与串行任务队列引用，防止长期运行内存泄漏。
+   */
+  clearRoomState(roomCode: string): void {
+    const roomName = formatLiveKitRoomName(roomCode);
+    this.roomPolicyWatermarks.delete(roomName);
+    this.roomPolicyQueues.delete(roomName);
+  }
+
   private recordDashboardEvent(input: {
     readonly roomCode: string;
     readonly kind: WebrtcDashboardEventKind;
@@ -848,17 +857,16 @@ export class LiveKitVoiceService {
     canPublishSources: TrackSource[],
   ): Promise<VoicePolicyParticipantResult> {
     try {
-      const updatedParticipant = await this.roomService!.updateParticipant(
-        roomName,
-        participantId,
-        {
+      const updatedParticipant = await withTimeout(
+        this.roomService!.updateParticipant(roomName, participantId, {
           permission: {
             canPublish,
             canPublishSources,
             canSubscribe: policy.canSubscribe,
             canPublishData: false,
           },
-        },
+        }),
+        SFU_QUERY_TIMEOUT_MS,
       );
 
       // 若当前策略禁用了某类媒体源，同步服务端强制静音其已发布的活动轨道，防客户端滞后漏音
@@ -871,15 +879,18 @@ export class LiveKitVoiceService {
           isTrackDisallowedByPolicy(track, policy)
         ) {
           try {
-            await this.roomService!.mutePublishedTrack(
-              roomName,
-              participantId,
-              track.sid,
-              true,
+            await withTimeout(
+              this.roomService!.mutePublishedTrack(
+                roomName,
+                participantId,
+                track.sid,
+                true,
+              ),
+              SFU_QUERY_TIMEOUT_MS,
             );
             mutedTrackSids.push(track.sid);
           } catch {
-            // 轨道不存在或已卸载时静默忽略，绝不拖垮游戏控制面
+            // 轨道不存在、超时或已卸载时静默忽略，绝不拖垮游戏控制面
           }
         }
       }

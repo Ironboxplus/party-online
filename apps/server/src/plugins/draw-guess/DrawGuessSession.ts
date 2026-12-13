@@ -160,6 +160,22 @@ export class DrawGuessSession {
     return this.mediaPolicy;
   }
 
+  /**
+   * 绘画阶段对房间公屏文字聊天复用防剧透打码（覆盖画手、已猜中者与所有成员），
+   * 彻底封堵通过房间公共聊天窗泄露答案词的渠道。
+   */
+  sanitizeRoomChat(
+    _playerId: string,
+    content: string,
+  ): { readonly allow: true; readonly content: string } {
+    const state = this.roundState;
+    if (state && state.phase === 'DRAWING' && state.currentWord) {
+      const safe = sanitizeGuessAgainstSecret(content, state.currentWord.text);
+      return { allow: true, content: safe.text };
+    }
+    return { allow: true, content };
+  }
+
   startRound(roundsPerPlayer = 1): GamePluginCommandOutcome {
     if (this.roundState !== null) {
       return {

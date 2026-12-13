@@ -16,6 +16,8 @@ import {
 } from '@online/shared';
 import {
   Check,
+  ChevronDown,
+  ChevronUp,
   Flag,
   FlaskConical,
   Ghost,
@@ -74,6 +76,8 @@ import {
 } from './view-model';
 
 const WOLF_CHAT_MAX = 200;
+/** 台心星盘的最小直径；圆环内径放不下时整块隐藏，台心信息由顶部状态条与底栏提示承担。 */
+const MIN_CENTER_DISC = 96;
 
 // ------------------------------------------------------------------ 身份池配置（复用通用 DeckConfigSheet）
 
@@ -163,7 +167,8 @@ export function ClassicWerewolfStage({ snapshot: s, room, client, voice, clockOf
   const lobbyCount = Math.max(6, Math.min(12, s.players.length));
   const deckMismatch = s.phase === 'LOBBY' && s.players.length >= 6 && s.players.length <= 12 && s.deck.length !== s.players.length;
 
-  const nightLock = s.phase === 'NIGHT' || voice.summary.muteStatus === 'server_night_muted';
+  // 只认房间策略的夜晚禁言原因；亡灵自身的 DEAD_SPECTATOR_MUTE 不能把白天存活席位标成夜晚锁麦
+  const nightLock = s.phase === 'NIGHT' || room.voicePolicy.reason === 'NIGHT_MUTE';
   const voiceOf = (seat: ClassicSeat): SeatVoice => ({
     speaking: seat.alive && voice.activeSpeakerIds.has(seat.playerId) && !nightLock,
     selfMuted: seat.member?.voiceMutedByUser ?? false,
@@ -274,13 +279,14 @@ export function ClassicWerewolfStage({ snapshot: s, room, client, voice, clockOf
         open={configOpen && s.phase === 'LOBBY'}
         onOpenChange={setConfigOpen}
         title="经典板子与身份配置"
-        description={`${lobbyCount} 人局需要 ${lobbyCount} 个身份；狼人必须少于好人，推荐 6 / 9 / 12 人标准板子。`}
+        description={`${lobbyCount} 人局需要 ${lobbyCount} 个身份；狼人必须少于好人，推荐 6 / 9 / 12 人标准板子。人没到齐时也可以先选好目标人数的板子。`}
         roles={ROLE_OPTIONS}
         presets={PRESETS}
         recommended={getRecommendedClassicDeck(lobbyCount)}
         deck={s.deck}
         target={lobbyCount}
-        validate={(draft) => validateClassicDeckConfig(draft, lobbyCount)}
+        playersOf={(size) => size}
+        validate={(draft) => validateClassicDeckConfig(draft, draft.length)}
         isHost={isHost}
         busy={busy}
         onSave={(roleIds) => {
@@ -295,6 +301,7 @@ export function ClassicWerewolfStage({ snapshot: s, room, client, voice, clockOf
 function lobbyPrompt(s: ClassicWerewolfSnapshot, target: number): string {
   if (s.players.length < 6) return `经典狼人杀需要 6–12 人，当前 ${s.players.length} 人，邀请好友加入房间`;
   if (s.players.length > 12) return '人数超过 12 人，无法开局';
+  if (s.deck.length > target) return `已预配置为 ${s.deck.length} 人板子，当前 ${target} 人，满 ${s.deck.length} 人即可开局`;
   if (s.deck.length !== target) return `身份数（${s.deck.length}）与人数（${target}）不一致，请房主调整身份配置`;
   return '人齐后全员准备，房主开局；夜里全员静音，狼人可在狼队私聊里打字商量';
 }
@@ -404,7 +411,8 @@ function ClassicRing({
     [size.w, size.h, seats],
   );
   const measured = size.w > 0 && size.h > 0;
-  const disc = Math.round(Math.max(120, Math.min(260, (Math.min(ring.frame.rx, ring.frame.ry) - ring.size.seat / 2 - 14) * 2)));
+  // 台心直径按圆环真实内径计算（不设硬下限）；内径过小（如 390×664 竖屏）时不画台心，避免盖住上下席位
+  const disc = Math.round(Math.max(0, Math.min(260, (Math.min(ring.frame.rx, ring.frame.ry) - ring.size.seat / 2 - 10) * 2)));
   const intents = useMemo(() => wolfIntents(s), [s]);
   const marks = useMemo(() => seerMarks(s), [s]);
   const me = s.myPlayerId;
@@ -417,9 +425,11 @@ function ClassicRing({
       <AstrolabeBackdrop night={night} bloodMoon w={size.w} h={size.h} cx={ring.frame.cx} cy={ring.frame.cy} frame={measured ? ring.frame : null} />
       {measured && (
         <>
-          <div className="absolute z-[5] -translate-x-1/2 -translate-y-1/2" style={{ left: ring.frame.cx, top: ring.frame.cy, width: disc, height: disc }}>
-            {center(disc)}
-          </div>
+          {disc >= MIN_CENTER_DISC && (
+            <div className="absolute z-[5] -translate-x-1/2 -translate-y-1/2" style={{ left: ring.frame.cx, top: ring.frame.cy, width: disc, height: disc }}>
+              {center(disc)}
+            </div>
+          )}
           {seats.map((seat, i) => {
             const place = ring.places[i];
             if (!place) return null;
@@ -717,62 +727,97 @@ function WolfChatBox({
   onSend: (content: string) => string | null;
 }) {
   const [text, setText] = useState('');
+  // 窄屏（< md）默认收成一行，点开才占用底栏高度；md 及以上始终展开
+  const [expanded, setExpanded] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const el = listRef.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [messages.length]);
+  }, [messages.length, expanded]);
   const intents = Object.entries(s.wolfKillVotes).map(([wolf, target]) => `${seatName(seats, wolf)}→${target ? seatName(seats, target) : '空刀'}`);
+  const latest = messages[messages.length - 1];
+  const summary = expanded
+    ? intents.length > 0
+      ? `意向：${intents.join('；')}`
+      : '仅狼同伴可见'
+    : latest
+      ? `${latest.nickname}：${latest.content}`
+      : intents.length > 0
+        ? `意向：${intents.join('；')}`
+        : '点开和狼同伴商量今晚的目标';
   const send = () => {
     const content = text.trim();
     if (!content) return;
     if (onSend(content) !== null) setText('');
   };
   return (
-    <section data-testid="classic-wolf-chat" aria-label="狼队私聊" className="rounded-xl bg-[#2a1215]/70 p-2 ring-1 ring-[#c4553a]/35">
-      <div className="mb-1 flex items-center justify-between gap-2 text-[11px] text-[#f3c2b4]">
-        <span className="shrink-0 font-semibold">狼队私聊 · 仅狼同伴可见</span>
-        {intents.length > 0 && <span className="min-w-0 truncate text-ivory-200/65">意向：{intents.join('；')}</span>}
-      </div>
-      <div ref={listRef} className="max-h-[84px] overflow-y-auto overflow-x-hidden pr-1 text-[12px] leading-snug">
-        {messages.length === 0 ? (
-          <p className="text-ivory-200/45">还没有消息，和狼同伴商量今晚的目标吧</p>
-        ) : (
-          messages.map((m) => (
-            <p key={m.id} className="break-words">
-              <span className="font-semibold text-[#f3c2b4]">{m.nickname}：</span>
-              <span className="text-ivory-100">{m.content}</span>
-            </p>
-          ))
-        )}
-      </div>
-      <form
-        className="mt-1.5 flex min-w-0 items-center gap-1.5"
-        onSubmit={(e) => {
-          e.preventDefault();
-          send();
-        }}
+    <div className="flex min-w-0 flex-col gap-1.5">
+      <button
+        type="button"
+        aria-expanded={expanded}
+        aria-controls="classic-wolf-chat-panel"
+        onClick={() => setExpanded((v) => !v)}
+        className="flex h-9 min-w-0 items-center gap-2 rounded-full bg-[#2a1215]/80 px-3 text-[12px] ring-1 ring-[#c4553a]/40 md:hidden"
       >
-        <input
-          data-testid="classic-wolf-chat-input"
-          value={text}
-          maxLength={200}
-          onChange={(e) => setText(e.target.value)}
-          placeholder="只有狼同伴能看到"
-          aria-label="狼队私聊输入"
-          className="h-9 min-w-0 flex-1 rounded-full bg-base-950/80 px-3 text-[13px] text-ivory-50 outline-none ring-1 ring-[#c4553a]/40 placeholder:text-ivory-200/40 focus:ring-[#c4553a]"
-        />
-        <button
-          type="submit"
-          data-testid="classic-wolf-chat-send"
-          disabled={busy || text.trim().length === 0}
-          aria-label="发送"
-          className="grid size-9 shrink-0 place-items-center rounded-full bg-[#c4553a] text-ivory-50 transition hover:brightness-110 disabled:opacity-40"
+        <span className="shrink-0 font-semibold text-[#f3c2b4]">狼队私聊</span>
+        <span className="min-w-0 flex-1 truncate text-left text-ivory-200/70">{summary}</span>
+        {messages.length > 0 && (
+          <span className="tabular grid h-[18px] min-w-[18px] shrink-0 place-items-center rounded-full bg-[#c4553a] px-1 font-mono text-[10px] font-bold text-ivory-50">
+            {messages.length}
+          </span>
+        )}
+        {expanded ? <ChevronUp className="size-4 shrink-0 text-[#f3c2b4]" /> : <ChevronDown className="size-4 shrink-0 text-[#f3c2b4]" />}
+      </button>
+      <section
+        id="classic-wolf-chat-panel"
+        data-testid="classic-wolf-chat"
+        aria-label="狼队私聊"
+        className={cn('rounded-xl bg-[#2a1215]/70 p-2 ring-1 ring-[#c4553a]/35 md:block', expanded ? 'block' : 'hidden')}
+      >
+        <div className="mb-1 hidden items-center justify-between gap-2 text-[11px] text-[#f3c2b4] md:flex">
+          <span className="shrink-0 font-semibold">狼队私聊 · 仅狼同伴可见</span>
+          {intents.length > 0 && <span className="min-w-0 truncate text-ivory-200/65">意向：{intents.join('；')}</span>}
+        </div>
+        <div ref={listRef} className="max-h-[84px] overflow-y-auto overflow-x-hidden pr-1 text-[12px] leading-snug">
+          {messages.length === 0 ? (
+            <p className="text-ivory-200/45">还没有消息，和狼同伴商量今晚的目标吧</p>
+          ) : (
+            messages.map((m) => (
+              <p key={m.id} className="break-words">
+                <span className="font-semibold text-[#f3c2b4]">{m.nickname}：</span>
+                <span className="text-ivory-100">{m.content}</span>
+              </p>
+            ))
+          )}
+        </div>
+        <form
+          className="mt-1.5 flex min-w-0 items-center gap-1.5"
+          onSubmit={(e) => {
+            e.preventDefault();
+            send();
+          }}
         >
-          <Send className="size-4" />
-        </button>
-      </form>
-    </section>
+          <input
+            data-testid="classic-wolf-chat-input"
+            value={text}
+            maxLength={200}
+            onChange={(e) => setText(e.target.value)}
+            placeholder="只有狼同伴能看到"
+            aria-label="狼队私聊输入"
+            className="h-9 min-w-0 flex-1 rounded-full bg-base-950/80 px-3 text-[13px] text-ivory-50 outline-none ring-1 ring-[#c4553a]/40 placeholder:text-ivory-200/40 focus:ring-[#c4553a]"
+          />
+          <button
+            type="submit"
+            data-testid="classic-wolf-chat-send"
+            disabled={busy || text.trim().length === 0}
+            aria-label="发送"
+            className="grid size-9 shrink-0 place-items-center rounded-full bg-[#c4553a] text-ivory-50 transition hover:brightness-110 disabled:opacity-40"
+          >
+            <Send className="size-4" />
+          </button>
+        </form>
+      </section>
+    </div>
   );
 }
 

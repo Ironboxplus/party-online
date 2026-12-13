@@ -184,8 +184,8 @@ async function verifyGuidesAndFivePlayerOneNight(browser) {
     await p4.page.getByTestId('room-chat-send').click();
     await p4.page.getByTestId('room-chat-toggle').click();
 
-    // 多数（3/5）点准备投票进入 VOTING
-    for (const p of [p0, p1, p2]) {
+    // 多数（ceil(5 * 2 / 3) = 4 人）点准备投票进入 VOTING
+    for (const p of [p0, p1, p2, p3]) {
       await p.page.getByTestId('ready-to-vote-btn').click();
     }
     await Promise.all(players.map((p) => waitForWerewolfPhase(p, 'VOTING')));
@@ -214,13 +214,13 @@ async function verifyGuidesAndFivePlayerOneNight(browser) {
 }
 
 async function verifySixPlayerClassicWerewolf(browser) {
-  // 6 人标准板子：P0/P1 狼人、P2 预言家、P3 女巫、P4 猎人、P5 平民
+  // 6 人标准板子（2 狼 2 神 2 民）：P0/P1 狼人、P2 预言家、P3 女巫、P4/P5 平民
   const classicDeal = [
     'WEREWOLF',
     'WEREWOLF',
     'SEER',
     'WITCH',
-    'HUNTER',
+    'VILLAGER',
     'VILLAGER',
   ];
 

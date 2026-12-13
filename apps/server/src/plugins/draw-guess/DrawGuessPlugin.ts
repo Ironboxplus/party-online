@@ -43,6 +43,10 @@ class DrawGuessPluginSessionAdapter implements GamePluginSession {
     return this.session.getMediaPolicy();
   }
 
+  sanitizeRoomChat(playerId: string, content: string) {
+    return this.session.sanitizeRoomChat(playerId, content);
+  }
+
   handleGameCommand(
     playerId: string,
     command: GamePluginCommand,

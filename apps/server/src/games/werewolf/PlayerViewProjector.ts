@@ -104,8 +104,9 @@ function buildActionWindowForPlayer(
         roundId: state.roundId,
         phaseId: entry.phaseId,
         endsAt: state.phaseEndsAt,
-        allowedActionTypes: ['SWAP_WITH_CENTER_BLIND', 'SKIP_ACTION'],
-        promptZh: '选择 1 张中央底牌与自己盲换（不查看换得的新身份）。',
+        // 酒鬼按规则必须与 1 张中央底牌盲换，不能跳过
+        allowedActionTypes: ['SWAP_WITH_CENTER_BLIND'],
+        promptZh: '必须选择 1 张中央底牌与自己盲换（不查看换得的新身份，超时将随机盲换）。',
       };
     case 'PHASE_INSOMNIAC':
       return {
