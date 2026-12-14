@@ -2,6 +2,7 @@
 // 黑夜狼人袭击 / 守卫守护 / 预言家查验 / 女巫用药，首日警长竞选，天亮公布、猎人开枪、警徽移交、
 // 白天发言与公投（含平票对决），出局亡灵观战，终局复盘——全部由服务端 ClassicWerewolfSnapshot 驱动。
 // 对局中阶段条下方是「我的身份焦点条」（身份 / 阵营 / 存活 / 私密信息，点开看说明）；席位角标都是可点的中文短词。
+// 法官播报与血月转场、枪响、破晓等特效由 narration.ts 按快照变化给出；各投票阶段最后 5 秒心跳倒计时。
 import * as Dialog from '@radix-ui/react-dialog';
 import {
   CLASSIC_ROLE_DICTIONARY,
@@ -45,9 +46,11 @@ import { GoldButton, LobbyReadyStart } from '../../components/LobbyControls';
 import { MemberSeat, RingSeatAnchor } from '../../components/MemberSeat';
 import { PhaseTimerBar } from '../../components/PhaseTimerBar';
 import type { SeatVoice } from '../../components/SeatMarks';
+import { getGameAudio } from '../../lib/game-audio';
 import { guideRoleOf } from '../../lib/game-guides';
 import { placeRing } from '../../lib/geometry';
 import { mergeById } from '../../lib/merge-by-id';
+import { useCountdownTicks, useSnapshotBeats } from '../../lib/stage-fx';
 import { computePhaseClock, useServerNow } from '../../lib/time';
 import { useElementSize } from '../../lib/use-element-size';
 import { cn } from '../../lib/utils';
@@ -55,6 +58,7 @@ import { presentServerText } from '../../net/server-text';
 import type { GameStageProps } from '../types';
 import { RoleNameTag, tagFontFor } from '../werewolf/RoleToken';
 import { ClassicRoleToken } from './ClassicRoleToken';
+import { CLASSIC_SUBMIT_CUE, classicBeats } from './narration';
 import {
   categoryZh,
   classicActionFor,
@@ -132,41 +136,42 @@ export function ClassicWerewolfStage({ snapshot: s, room, client, voice, clockOf
   const now = useServerNow(clockOffsetMs);
   const clock = computePhaseClock(s.phaseStartedAt, s.phaseEndsAt, now);
 
+  useSnapshotBeats(s, classicBeats);
+  const votePhase =
+    s.phase === 'DAY_VOTE' || s.phase === 'PK_VOTE' || s.phase === 'SHERIFF_TRANSFER' || (s.phase === 'SHERIFF_ELECTION' && s.sheriffStep === 'VOTE');
+  useCountdownTicks(s.phaseEndsAt, clockOffsetMs, votePhase);
+
   // ---------------------------------------------------------------- 命令
 
   const cmd = (name: string, payload: Record<string, unknown>) => client.gameCommand(name, payload);
   const inRound = (name: string, payload: Record<string, unknown>) => (roundId ? cmd(name, { roundId, ...payload }) : null);
 
   const submitTarget = (target: string | null) => {
+    const cue = CLASSIC_SUBMIT_CUE[action.kind];
+    if (submitFor(target) !== null && cue) getGameAudio().playCue(cue);
+    setAim(null);
+  };
+  const submitFor = (target: string | null): string | null => {
     switch (action.kind) {
       case 'wolf_kill':
-        inRound('wolf_kill', { targetPlayerId: target });
-        break;
+        return inRound('wolf_kill', { targetPlayerId: target });
       case 'guard_protect':
-        inRound('guard_protect', { targetPlayerId: target });
-        break;
+        return inRound('guard_protect', { targetPlayerId: target });
       case 'seer_check':
-        if (target) inRound('seer_check', { targetPlayerId: target });
-        break;
+        return target ? inRound('seer_check', { targetPlayerId: target }) : null;
       case 'witch':
-        inRound('witch_action', { useAntidote: false, poisonTargetId: target });
-        break;
+        return inRound('witch_action', { useAntidote: false, poisonTargetId: target });
       case 'sheriff_vote':
-        inRound('sheriff_vote', { candidatePlayerId: target });
-        break;
+        return inRound('sheriff_vote', { candidatePlayerId: target });
       case 'hunter_shoot':
-        inRound('hunter_shoot', { targetPlayerId: target });
-        break;
+        return inRound('hunter_shoot', { targetPlayerId: target });
       case 'transfer_sheriff':
-        inRound('transfer_sheriff', { targetPlayerId: target });
-        break;
+        return inRound('transfer_sheriff', { targetPlayerId: target });
       case 'day_vote':
-        inRound('submit_vote', { targetPlayerId: target });
-        break;
+        return inRound('submit_vote', { targetPlayerId: target });
       default:
-        return;
+        return null;
     }
-    setAim(null);
   };
 
   const meMember = room.members.find((m) => m.playerId === me);
@@ -273,7 +278,9 @@ export function ClassicWerewolfStage({ snapshot: s, room, client, voice, clockOf
               aim={aimed}
               busy={busy}
               onSubmit={submitTarget}
-              onWitchSave={() => inRound('witch_action', { useAntidote: true, poisonTargetId: null })}
+              onWitchSave={() => {
+                if (inRound('witch_action', { useAntidote: true, poisonTargetId: null }) !== null) getGameAudio().playCue('potion_bubble');
+              }}
               onWitchSkip={() => inRound('witch_action', { useAntidote: false, poisonTargetId: null })}
               onSignup={(run) => inRound('sheriff_signup', { run })}
               onReadyToVote={() => inRound('ready_to_vote', { ready: !s.readyToVotePlayerIds.includes(me) })}

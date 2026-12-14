@@ -53,15 +53,15 @@ export interface ClassicWerewolfTimingConfig {
 }
 
 export const DEFAULT_CLASSIC_WEREWOLF_TIMING: ClassicWerewolfTimingConfig = {
-  nightStepDurationMs: 25_000,
-  sheriffSignupDurationMs: 20_000,
-  sheriffVoteDurationMs: 20_000,
-  dawnDurationMs: 4_000,
-  hunterShootDurationMs: 15_000,
-  sheriffTransferDurationMs: 15_000,
-  dayDiscussDurationMs: 180_000,
-  dayVoteDurationMs: 30_000,
-  pkVoteDurationMs: 25_000,
+  nightStepDurationMs: 35_000,
+  sheriffSignupDurationMs: 30_000,
+  sheriffVoteDurationMs: 45_000,
+  dawnDurationMs: 4_500,
+  hunterShootDurationMs: 30_000,
+  sheriffTransferDurationMs: 30_000,
+  dayDiscussDurationMs: 300_000,
+  dayVoteDurationMs: 60_000,
+  pkVoteDurationMs: 60_000,
 };
 
 export interface ClassicWerewolfSessionOptions {

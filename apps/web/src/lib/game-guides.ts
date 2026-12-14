@@ -65,7 +65,7 @@ export interface GuideRule {
 }
 
 /** 语音与聊天提示的类别：决定提示前的图标。 */
-export type GuideTipKind = 'night' | 'dead' | 'mic' | 'chat' | 'route';
+export type GuideTipKind = 'night' | 'dead' | 'mic' | 'chat' | 'route' | 'sound';
 
 export interface GuideTip {
   readonly kind: GuideTipKind;
@@ -84,6 +84,12 @@ export interface GameGuideDef {
   readonly keyRules: readonly GuideRule[];
   readonly voiceAndChatTips: readonly GuideTip[];
 }
+
+/** 七款游戏共用的声音设置提示（顶栏喇叭按钮，见 components/AudioSettings）。 */
+export const SOUND_TIP: GuideTip = {
+  kind: 'sound',
+  text: '顶栏喇叭按钮是声音设置：可分别开关法官语音播报与游戏音效、调节主音量；关闭语音后剧场字幕照常显示，也不影响语音通话。',
+};
 
 // ------------------------------------------------------------------ 一夜终极狼人杀
 
@@ -181,6 +187,7 @@ const ONE_NIGHT: GameGuideDef = {
     { kind: 'mic', text: '白天直接开麦讨论；底部麦克风按钮可随时自行闭麦，席位外环的声波表示谁在说话。' },
     { kind: 'chat', text: '右下角聊天按钮可发公屏文字，适合补充座位号、整理时间线；有新消息时按钮上会出现红点。' },
     { kind: 'route', text: '语音卡顿时点麦克风旁的诊断按钮，可切换自动 / 直连 / 中继线路。' },
+    SOUND_TIP,
   ],
 };
 
@@ -258,6 +265,7 @@ const CLASSIC: GameGuideDef = {
     { kind: 'dead', text: '白天存活玩家自动恢复开麦，可随时自行闭麦；出局玩家显示「亡灵观战静音 · 仅可收听」。' },
     { kind: 'chat', text: '公屏聊天与语音同步禁言：夜晚和出局后都不能发言，避免场外报信息。' },
     { kind: 'chat', text: '公屏适合记录站边、复盘警徽流；有新消息时聊天按钮上会出现红点。' },
+    SOUND_TIP,
   ],
 };
 
@@ -308,6 +316,7 @@ const SPYFALL: GameGuideDef = {
     { kind: 'mic', text: '全程开麦审讯，问题尽量具体又别直接说出地点。' },
     { kind: 'chat', text: '公屏聊天可以记录可疑的回答，方便终局指认前复盘。' },
     { kind: 'route', text: '语音不稳时点麦克风旁的诊断按钮切换线路。' },
+    SOUND_TIP,
   ],
 };
 
@@ -336,6 +345,7 @@ const DRAW_GUESS: GameGuideDef = {
   voiceAndChatTips: [
     { kind: 'mic', text: '开麦边画边吐槽更有趣，但画师不要直接说出答案。' },
     { kind: 'chat', text: '猜词请用猜词框，公屏聊天适合闲聊和起哄，不计分。' },
+    SOUND_TIP,
   ],
 };
 
@@ -417,6 +427,7 @@ const AVALON: GameGuideDef = {
     { kind: 'mic', text: '全程自由开麦，组队、表决与刺杀阶段都可以讨论；底部麦克风按钮可随时自行闭麦。' },
     { kind: 'chat', text: '任务票是匿名的，公屏聊天适合整理每轮的出征名单与票型；完整记录也可在历史面板随时复盘。' },
     ROUTE_TIP,
+    SOUND_TIP,
   ],
 };
 
@@ -500,9 +511,10 @@ const BUBBLE_BATTLE: GameGuideDef = {
     },
   ],
   voiceAndChatTips: [
-    { kind: 'mic', text: '对战全程开麦，适合实时喊话互相施压；底部麦克风按钮可随时自行闭麦，喇叭按钮只开关游戏音效、不影响语音。' },
+    { kind: 'mic', text: '对战全程开麦，适合实时喊话互相施压；底部麦克风按钮可随时自行闭麦；操控栏喇叭按钮与顶栏声音设置里的「游戏音效」是同一个开关，不影响语音通话。' },
     { kind: 'chat', text: '公屏聊天在对局中也可以用，但双手忙着发射时更推荐直接开麦。' },
     ROUTE_TIP,
+    SOUND_TIP,
   ],
 };
 
@@ -583,6 +595,7 @@ const MEGA_MINESWEEPER: GameGuideDef = {
     { kind: 'mic', text: '全程自由开麦：阵地战可以互相提醒危险区域，也可以虚张声势抢地盘；麦克风按钮可随时自行闭麦。' },
     { kind: 'chat', text: '公屏聊天随时可用；阵地战里每个人的光标都带昵称，报位置时可以直接说「看我光标」。' },
     ROUTE_TIP,
+    SOUND_TIP,
   ],
 };
 

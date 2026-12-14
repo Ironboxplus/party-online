@@ -16,7 +16,7 @@ import {
   type PlayableGameId,
 } from '@online/shared';
 import { describe, expect, it } from 'vitest';
-import { GAME_GUIDES, GUIDE_TABS, guideOf, oneNightSkillOf, type GameGuideDef } from '../src/lib/game-guides';
+import { GAME_GUIDES, GUIDE_TABS, SOUND_TIP, guideOf, oneNightSkillOf, type GameGuideDef } from '../src/lib/game-guides';
 import { loadSeenGuides, markGuideSeen } from '../src/lib/guide-progress';
 import { serverMuteCopy, serverMuteKindOf } from '../src/lib/media-policy-text';
 import type { KeyValueStorage } from '../src/net/credentials';
@@ -58,6 +58,13 @@ describe('教程覆盖', () => {
     }
     expect(guideOf('unknown-game')).toBeNull();
     expect(guideOf(null)).toBeNull();
+  });
+
+  it('七款游戏的语音与聊天分页都讲清顶栏声音设置，且关闭语音不影响字幕与通话', () => {
+    expect(SOUND_TIP.kind).toBe('sound');
+    for (const key of ['法官语音播报', '游戏音效', '主音量', '字幕', '语音通话']) expect(SOUND_TIP.text).toContain(key);
+    for (const id of PLAYABLE_GAME_IDS) expect(GAME_GUIDES[id].voiceAndChatTips).toContain(SOUND_TIP);
+    expect(GAME_GUIDES['bubble-battle'].voiceAndChatTips.some((t) => t.text.includes('「游戏音效」是同一个开关'))).toBe(true);
   });
 
   it('全部文案为中文：不含禁用词，也不含连续英文字母', () => {

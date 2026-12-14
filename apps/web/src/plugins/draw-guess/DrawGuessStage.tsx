@@ -10,12 +10,14 @@ import { DrawArt } from '../../components/GameArt';
 import { GoldButton, LobbyReadyStart } from '../../components/LobbyControls';
 import { PhaseTimerBar } from '../../components/PhaseTimerBar';
 import { createCommandId } from '../../lib/command-id';
+import { useCountdownTicks, useSnapshotBeats } from '../../lib/stage-fx';
 import { initialOf, tintOf } from '../../lib/player-colors';
 import { computePhaseClock, useServerNow } from '../../lib/time';
 import { cn } from '../../lib/utils';
 import type { GameStageProps } from '../types';
 import { splitPoints } from './canvas-model';
 import { DrawCanvas, type BrushSettings } from './DrawCanvas';
+import { drawGuessBeats } from './narration';
 import { useDrawGuessSync } from './useDrawGuessSync';
 import { DRAW_PALETTE, DRAW_WIDTHS, buildDrawGuessView, type DrawGuessView } from './view-model';
 
@@ -27,6 +29,10 @@ export function DrawGuessStage({ snapshot, room, client, clockOffsetMs, busy, fo
   const now = useServerNow(clockOffsetMs);
   const clock = computePhaseClock(snapshot.phaseStartedAt, snapshot.phaseEndsAt, now);
   const me = room.members.find((m) => m.playerId === snapshot.myPlayerId);
+
+  // 法官播报：轮换画师 / 开画 / 有人猜中（金色飘字）/ 揭晓 / 冠军；绘画期最后 5 秒心跳倒计时
+  useSnapshotBeats(snapshot, drawGuessBeats);
+  useCountdownTicks(snapshot.phaseEndsAt, clockOffsetMs, snapshot.phase === 'DRAWING');
 
   const cmd = (action: string, payload: Record<string, unknown>) => client.gameCommand(action, payload);
   const turnRef = view.turn;

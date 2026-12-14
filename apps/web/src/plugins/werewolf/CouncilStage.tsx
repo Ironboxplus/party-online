@@ -467,6 +467,7 @@ function useArcs(props: CouncilStageProps, boxes: Record<string, Box>, center: P
           arrows: 'both',
           related: [s.a, s.b, ...seats.filter((x) => x.playerId === s.byPlayerId).map((x) => x.seatId)],
           hoverable: true,
+          flow: true,
           chip: <SwapChip role={s.byRole} order={s.order} byName={nameOf(s.byPlayerId)} byColor={colorOf(s.byPlayerId)} />,
         });
       });
@@ -485,6 +486,7 @@ function useArcs(props: CouncilStageProps, boxes: Record<string, Box>, center: P
           arrows: 'end',
           related: [h.hunter, h.target],
           hoverable: true,
+          flow: true,
           chip: <HunterChip order={h.order} />,
         });
       }
@@ -607,7 +609,7 @@ function ArcPath({ spec, faded, onHover }: { spec: ArcSpec; faded: boolean; onHo
   return (
     <motion.g initial={{ opacity: 0 }} animate={{ opacity: faded ? 0.12 : 1 }} transition={{ duration: 0.35 }}>
       <path d={d} stroke="rgba(4,6,14,0.6)" strokeWidth={spec.width + 3} fill="none" strokeLinecap="round" />
-      {spec.flow && <path d={d} stroke={spec.color} strokeOpacity={0.25} strokeWidth={spec.width + 7} fill="none" strokeLinecap="round" />}
+      {spec.flow && <path className="fx-arc-pulse" d={d} stroke={spec.color} strokeOpacity={0.25} strokeWidth={spec.width + 7} fill="none" strokeLinecap="round" />}
       {spec.dashed ? (
         <motion.path
           d={d}

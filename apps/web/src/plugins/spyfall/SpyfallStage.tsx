@@ -7,10 +7,13 @@ import { useEffect, useMemo, useState } from 'react';
 import { GoldButton, LobbyReadyStart } from '../../components/LobbyControls';
 import { MemberSeat, seatVoiceOf } from '../../components/MemberSeat';
 import { PhaseTimerBar } from '../../components/PhaseTimerBar';
+import { getGameAudio, type CueId } from '../../lib/game-audio';
+import { useCountdownTicks, useSnapshotBeats } from '../../lib/stage-fx';
 import { computePhaseClock, formatCountdown, useServerNow } from '../../lib/time';
 import { tintOf } from '../../lib/player-colors';
 import { cn } from '../../lib/utils';
 import type { GameStageProps } from '../types';
+import { spyfallBeats } from './narration';
 import { buildSpyfallView, resolutionTitle, type SpyfallView } from './view-model';
 
 export function SpyfallStage({ snapshot, room, client, voice, clockOffsetMs, busy, footerDock }: GameStageProps<SpyfallSnapshot>) {
@@ -29,12 +32,21 @@ export function SpyfallStage({ snapshot, room, client, voice, clockOffsetMs, bus
   const now = useServerNow(clockOffsetMs);
   const clock = computePhaseClock(snapshot.phaseStartedAt, snapshot.phaseEndsAt, now);
 
-  const cmd = (action: string, payload: Record<string, unknown>) => client.gameCommand(action, payload);
+  // 法官播报：开局 / 指认 / 终局指认 / 间谍反杀 / 揭晓；限时阶段最后 5 秒心跳倒计时
+  useSnapshotBeats(snapshot, spyfallBeats);
+  const timed = snapshot.phase === 'DISCUSSING' || snapshot.phase === 'FINAL_VOTE' || snapshot.phase === 'SPY_LAST_GUESS';
+  useCountdownTicks(snapshot.phaseEndsAt, clockOffsetMs, timed);
+
+  const cmd = (action: string, payload: Record<string, unknown>, cue?: CueId) => {
+    const sent = client.gameCommand(action, payload);
+    if (sent !== null && cue) getGameAudio().playCue(cue);
+    return sent;
+  };
   const startRound = () => cmd('start_round', {});
   const accuse = (targetPlayerId: string) => roundId && cmd('start_accusation', { roundId, targetPlayerId });
-  const castVote = (agree: boolean) => roundId && cmd('cast_accusation_vote', { roundId, agree });
-  const finalVote = (targetPlayerId: string) => roundId && cmd('submit_final_vote', { roundId, targetPlayerId });
-  const confirmGuess = () => roundId && guess && cmd('spy_guess_location', { roundId, locationId: guess });
+  const castVote = (agree: boolean) => roundId && cmd('cast_accusation_vote', { roundId, agree }, 'vote_lock');
+  const finalVote = (targetPlayerId: string) => roundId && cmd('submit_final_vote', { roundId, targetPlayerId }, 'vote_lock');
+  const confirmGuess = () => roundId && guess && cmd('spy_guess_location', { roundId, locationId: guess }, 'ui_confirm');
   const returnLobby = () => roundId && cmd('return_to_lobby', { roundId });
 
   const onLocation = (id: string) => {

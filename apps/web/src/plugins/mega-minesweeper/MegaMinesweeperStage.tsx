@@ -1,6 +1,7 @@
 // 插件：大屏多人竞技扫雷（2–12 人）。大厅选模式 / 雷区 → Canvas 实时扫雷（本地可变雷盘按增量更新）→ 战果复盘。
 // 电脑：左键翻开、右键插旗、双击或中键数字快开、滚轮以鼠标为中心缩放、右键或空格拖动平移。
 // 手机：翻开 / 插旗 / 拖动三种工具，单指拖动平移、双指捏合缩放，轻点数字快开，长按未翻开格 400ms 插旗。
+// 声画反馈：开局 / 冠军播报（narration.ts），本人每次翻格 / 泛洪 / 插旗 / 误标 / 踩雷各有音效，踩雷另有屏震与红色冲击闪光；最后 5 秒心跳倒计时。
 import {
   MEGA_MINESWEEPER_CURSOR_THROTTLE_MS,
   MEGA_MINESWEEPER_MAX_PLAYERS,
@@ -27,12 +28,14 @@ import { GoldButton, LobbyReadyStart } from '../../components/LobbyControls';
 import { MemberSeat, seatVoiceOf } from '../../components/MemberSeat';
 import { PhaseTimerBar } from '../../components/PhaseTimerBar';
 import { isEditableTarget, useAnimationLoop, useCanvasSurface } from '../../lib/canvas-surface';
+import { performBeats, useCountdownTicks, useSnapshotBeats } from '../../lib/stage-fx';
 import { tintOf } from '../../lib/player-colors';
 import { computePhaseClock, useServerNow } from '../../lib/time';
 import { cn } from '../../lib/utils';
 import type { PlatformClient } from '../../net/platform-client';
 import type { GameStageProps } from '../types';
 import { MinesweeperRenderer } from './board-render';
+import { minesweeperBeats, minesweeperDeltaBeats } from './narration';
 import {
   MINESWEEPER_END_REASON_ZH,
   MINESWEEPER_MODE_DETAIL_ZH,
@@ -75,6 +78,20 @@ const TOUCH_SLOP_PX = 8;
 const MOUSE_SLOP_PX = 4;
 const ZOOM_STEP = 1.25;
 
+/**
+ * 本人操作的音效与踩雷冲击：单独订阅、不回放积压增量（进房或重连时不把旧操作重新响一遍），
+ * 只处理当前对局的 minesweeper_delta。
+ */
+function useMinesweeperCues(client: PlatformClient, myPlayerId: string, roundId: string | null) {
+  useEffect(() => {
+    if (!roundId) return;
+    return client.onPluginEvent((e) => {
+      const ev = parseMinesweeperEvent(e);
+      if (ev?.type === 'delta' && ev.payload.roundId === roundId) performBeats(minesweeperDeltaBeats(ev.payload, myPlayerId));
+    });
+  }, [client, myPlayerId, roundId]);
+}
+
 /** 订阅顺序与 WebSocket 到达顺序一致：快照整盘重同步，随后（含懒加载空窗期积压的）增量逐条套用。 */
 function useMinesweeperSync(client: PlatformClient, store: MinesweeperBoardStore) {
   useEffect(() => {
@@ -106,6 +123,9 @@ export function MegaMinesweeperStage({ snapshot: s, room, client, voice, clockOf
   const store = useMemo(() => new MinesweeperBoardStore(), []);
   useMinesweeperSync(client, store);
   const hud = useSyncExternalStore(store.subscribe, store.getHud);
+  useSnapshotBeats(s, minesweeperBeats);
+  useMinesweeperCues(client, s.myPlayerId, s.phase === 'PLAYING' ? s.roundId : null);
+  useCountdownTicks(s.phaseEndsAt, clockOffsetMs, s.phase === 'PLAYING');
   return (
     <div data-testid="minesweeper-phase" data-phase={s.phase} data-mode={s.config.mode} className="relative flex h-full min-h-0 flex-col">
       {s.phase === 'LOBBY' ? (

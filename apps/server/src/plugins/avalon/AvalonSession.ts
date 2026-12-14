@@ -64,11 +64,11 @@ export interface AvalonTimingConfig {
 }
 
 export const DEFAULT_AVALON_TIMING: AvalonTimingConfig = {
-  teamProposeDurationMs: 120_000,
-  teamVoteDurationMs: 45_000,
-  questVoteDurationMs: 30_000,
-  ladyCheckDurationMs: 45_000,
-  assassinateDurationMs: 90_000,
+  teamProposeDurationMs: 180_000,
+  teamVoteDurationMs: 75_000,
+  questVoteDurationMs: 45_000,
+  ladyCheckDurationMs: 60_000,
+  assassinateDurationMs: 120_000,
 };
 
 export interface AvalonSessionOptions {

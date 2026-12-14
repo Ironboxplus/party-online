@@ -2,6 +2,7 @@
 // 房间内由 room.gameId 选择游戏舞台；LiveKit 语音、语音胶囊、房间公屏与玩法教程在壳层统一挂载。
 // 七个游戏舞台按需懒加载：大厅首屏只含壳层、大厅与快照守卫（守卫在各自 view-model 中，不牵连舞台分包）。
 // /webrtc 全局实时监控页同样懒加载；在房内打开时房间壳层（含语音会话与游戏舞台）保持挂载，只是隐藏。
+// 房内舞台区叠加全局电影级特效层（转场幕布 / 法官字幕 / 冲击闪光 / 礼花，均不接收指针事件），同样懒加载。
 import { findGameCatalogEntry, isPlayableGameId, type PlayableGameId } from '@online/shared';
 import * as Dialog from '@radix-ui/react-dialog';
 import * as Tooltip from '@radix-ui/react-tooltip';
@@ -10,7 +11,7 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useState, type ReactNo
 import { GuideIntroStrip, GuideSheetHost } from './components/GameGuideEntry';
 import { LobbyView } from './components/LobbyView';
 import { PlatformHeader } from './components/PlatformHeader';
-import { RoomChatPanel, useRoomChatUnread } from './components/RoomChatPanel';
+import { RoomChatPanel, useChatArrivalCue, useRoomChatUnread } from './components/RoomChatPanel';
 import { ToastProvider, useToast } from './components/Toast';
 import { VoiceDock } from './components/VoiceDock';
 import { useAppRoute, type AppRoute } from './lib/app-route';
@@ -41,6 +42,7 @@ const MegaMinesweeperStage = lazy(() =>
   import('./plugins/mega-minesweeper/MegaMinesweeperStage').then((m) => ({ default: m.MegaMinesweeperStage })),
 );
 const GlobalWebrtcPage = lazy(() => import('./components/webrtc/GlobalWebrtcPage').then((m) => ({ default: m.GlobalWebrtcPage })));
+const StageEffectsLayer = lazy(() => import('./components/StageEffects').then((m) => ({ default: m.StageEffectsLayer })));
 
 export default function App() {
   return (
@@ -150,6 +152,7 @@ function RoomShell({ socket, session, route, navigate }: { socket: PlatformSocke
   const [guideOpen, setGuideOpen] = useState(false);
   const [chatOpen, setChatOpen] = useState(false);
   const chatUnread = useRoomChatUnread(chatMessages, selfId, chatOpen);
+  useChatArrivalCue(chatMessages, selfId);
   // 公屏与语音共用本人有效发言权：服务端关闭发言（夜晚 / 出局亡灵）时同时禁用聊天输入
   const chatMuted = voicePolicy && !voicePolicy.canPublishAudio ? serverMuteCopy(voicePolicy.reason) : null;
 
@@ -210,6 +213,9 @@ function RoomShell({ socket, session, route, navigate }: { socket: PlatformSocke
         {guideGameId && <GuideIntroStrip gameId={guideGameId} onOpenGuide={() => setGuideOpen(true)} />}
         <div className="relative min-h-0 flex-1">
           <Suspense fallback={<PageLoading text="正在载入游戏…" />}>{stage}</Suspense>
+          <Suspense fallback={null}>
+            <StageEffectsLayer />
+          </Suspense>
         </div>
       </div>
       <GuideSheetHost gameId={guideGameId} open={guideOpen} onOpenChange={setGuideOpen} />

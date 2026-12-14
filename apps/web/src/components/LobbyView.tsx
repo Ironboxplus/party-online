@@ -17,6 +17,7 @@ import { fetchGameCatalog } from '../net/api';
 import type { WsStatus } from '../net/platform-client';
 import { GuideSheetHost } from './GameGuideEntry';
 import { AvalonArt, BubbleBattleArt, ClassicWerewolfArt, DrawArt, MegaMinesweeperArt, SpyArt, WerewolfArt } from './GameArt';
+import { AudioSettingsButton } from './AudioSettings';
 import { Brand, WebrtcMonitorLink, WsStatusBadge } from './PlatformHeader';
 import { useToast } from './Toast';
 
@@ -92,6 +93,7 @@ export function LobbyView(props: LobbyViewProps) {
           <Brand />
           <span className="hidden text-[13px] text-ivory-200/55 sm:inline">好友联机游玩平台</span>
           <div className="flex-1" />
+          <AudioSettingsButton />
           <WebrtcMonitorLink onOpen={props.onOpenWebrtc} />
           <WsStatusBadge status={props.wsStatus} />
         </div>

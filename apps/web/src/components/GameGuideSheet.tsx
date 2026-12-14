@@ -22,6 +22,7 @@ import {
   Skull,
   Snowflake,
   VenetianMask,
+  Volume2,
   X,
   Zap,
 } from 'lucide-react';
@@ -259,6 +260,7 @@ const TIP_ICON: Record<GuideTipKind, ReactNode> = {
   mic: <Mic className="size-3.5" />,
   chat: <MessageCircle className="size-3.5" />,
   route: <Activity className="size-3.5" />,
+  sound: <Volume2 className="size-3.5" />,
 };
 
 function VoicePanel({ guide }: { guide: GameGuideDef }) {

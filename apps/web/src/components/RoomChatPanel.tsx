@@ -1,10 +1,12 @@
 // 房间公屏聊天：语音胶囊左侧的气泡开关（未读红点）+ 向上弹出的聊天面板。
 // 消息来自 PlatformClient.chatMessages（快照历史 + 实时增量按 id 合并）；发送走 send_room_chat。
 // 服务端在本人有效发言权关闭（夜晚全员禁言 / 出局亡灵）时以 CHAT_MUTED 拒绝，界面同步禁用输入并说明原因。
+// 别人发来新消息时轻响一声公屏提示音（音效引擎内按 600ms 节流，刷屏也不会连响）。
 import * as Popover from '@radix-ui/react-popover';
 import type { RoomChatMessage } from '@online/shared';
 import { Ghost, MessageCircle, Moon, Send, VolumeX, X } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { getGameAudio } from '../lib/game-audio';
 import type { ServerMuteCopy } from '../lib/media-policy-text';
 import { tintOf } from '../lib/player-colors';
 import { cn } from '../lib/utils';
@@ -25,6 +27,23 @@ export function useRoomChatUnread(messages: readonly RoomChatMessage[], selfId: 
   if (open) return 0;
   const seenIndex = seenId === null ? -1 : messages.findIndex((m) => m.id === seenId);
   return messages.slice(seenIndex + 1).filter((m) => m.playerId !== selfId).length;
+}
+
+/**
+ * 新消息提示音：以「上次处理到的最后一条消息 id」为界，其后有别人发的消息就响一次 chat_pop。
+ * 首次挂载（进房、刷新、重连拿到的历史）只记录不响；该 id 被裁出列表时把剩余消息都视为新消息。
+ * 由房间壳层调用一次，不随舞台切换重复挂载。
+ */
+export function useChatArrivalCue(messages: readonly RoomChatMessage[], selfId: string | null): void {
+  const latestId = messages[messages.length - 1]?.id ?? null;
+  const handled = useRef<{ id: string | null } | null>(null);
+  useEffect(() => {
+    const before = handled.current;
+    handled.current = { id: latestId };
+    if (before === null || before.id === latestId) return;
+    const from = before.id === null ? -1 : messages.findIndex((m) => m.id === before.id);
+    if (messages.slice(from + 1).some((m) => m.playerId !== selfId)) getGameAudio().playCue('chat_pop');
+  }, [latestId, messages, selfId]);
 }
 
 const timeOf = (ms: number) => {

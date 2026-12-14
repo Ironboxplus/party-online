@@ -22,8 +22,10 @@ import { ExplainBadge, InfoPopover, type InfoTone } from '../../components/InfoP
 import { GoldButton, LobbyReadyStart } from '../../components/LobbyControls';
 import { MemberSeat, RingSeatAnchor, seatVoiceOf } from '../../components/MemberSeat';
 import { PhaseTimerBar } from '../../components/PhaseTimerBar';
+import { getGameAudio, type CueId } from '../../lib/game-audio';
 import { guideRoleOf } from '../../lib/game-guides';
 import { placeRing } from '../../lib/geometry';
+import { useCountdownTicks, useSnapshotBeats } from '../../lib/stage-fx';
 import { tintOf } from '../../lib/player-colors';
 import { computePhaseClock, useServerNow, type PhaseClock } from '../../lib/time';
 import { useElementSize } from '../../lib/use-element-size';
@@ -33,6 +35,7 @@ import type { LiveKitVoice } from '../../voice/useLiveKitVoice';
 import type { GameStageProps } from '../types';
 import { RoleNameTag, tagFontFor } from '../werewolf/RoleToken';
 import { AvalonRoleGlyph, AvalonRoleToken } from './AvalonRoleToken';
+import { avalonBeats } from './narration';
 import {
   AVALON_PHASE_ZH,
   AVALON_WIN_REASON_ZH,
@@ -81,6 +84,10 @@ export function AvalonStage({ snapshot: s, room, myPlayerId: me, client, voice, 
   const inRound = isInRound(s, me);
   const [historyOpen, setHistoryOpen] = useState(false);
 
+  // 法官播报：组队 / 表决 / 任务成败 / 湖中仙女 / 刺杀 / 终局；圆桌表决最后 5 秒心跳倒计时
+  useSnapshotBeats(s, avalonBeats);
+  useCountdownTicks(s.phaseEndsAt, clockOffsetMs, s.phase === 'TEAM_VOTE');
+
   // 本地选择：组队名单 / 查验或刺杀目标，换阶段、换轮次、换队长即清空
   const stepKey = `${roundId}|${s.phase}|${s.currentQuestNumber}|${s.rejectedCount}`;
   const [picks, setPicks] = useState<string[]>([]);
@@ -91,7 +98,11 @@ export function AvalonStage({ snapshot: s, room, myPlayerId: me, client, voice, 
   }, [stepKey]);
   const aimed = aim && action.targets.has(aim) ? aim : null;
 
-  const inRoundCmd = (name: string, payload: Record<string, unknown>) => (roundId ? client.gameCommand(name, { roundId, ...payload }) : null);
+  const inRoundCmd = (name: string, payload: Record<string, unknown>, cue?: CueId) => {
+    const sent = roundId ? client.gameCommand(name, { roundId, ...payload }) : null;
+    if (sent !== null && cue) getGameAudio().playCue(cue);
+    return sent;
+  };
 
   const onSeat = (pid: string) => {
     if (action.kind === 'propose') {
@@ -165,11 +176,11 @@ export function AvalonStage({ snapshot: s, room, myPlayerId: me, client, voice, 
               picks={picks}
               aim={aimed}
               busy={busy}
-              onPropose={() => inRoundCmd('propose_team', { teamPlayerIds: picks })}
-              onTeamVote={(approve) => inRoundCmd('vote_team', { approve })}
-              onQuestVote={(success) => inRoundCmd('vote_quest', { success })}
-              onLady={() => aimed && inRoundCmd('lady_check', { targetPlayerId: aimed })}
-              onAssassinate={() => aimed && inRoundCmd('assassinate', { targetPlayerId: aimed })}
+              onPropose={() => inRoundCmd('propose_team', { teamPlayerIds: picks }, 'ui_confirm')}
+              onTeamVote={(approve) => inRoundCmd('vote_team', { approve }, 'vote_lock')}
+              onQuestVote={(success) => inRoundCmd('vote_quest', { success }, 'ui_confirm')}
+              onLady={() => aimed && inRoundCmd('lady_check', { targetPlayerId: aimed }, 'role_wake')}
+              onAssassinate={() => aimed && inRoundCmd('assassinate', { targetPlayerId: aimed }, 'vote_lock')}
             />
           )}
         </div>

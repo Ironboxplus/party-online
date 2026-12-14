@@ -1,4 +1,5 @@
-// 统一平台顶栏：标识「同游」、当前游戏、房间码一键复制、邀请链接复制、实时连接监控入口、控制面连接状态与离开房间。
+// 统一平台顶栏：标识「同游」、当前游戏、房间码一键复制、邀请链接复制、声音设置、实时连接监控入口、控制面连接状态与离开房间。
+// 390px 手机上九个元素同排：移动端间距收紧为 4px，所有图标按钮固定 36px 宽，房间码只留四位码与复制图标。
 import * as Dialog from '@radix-ui/react-dialog';
 import { Activity, BookOpen, Copy, Link2, LogOut, Wifi, WifiOff } from 'lucide-react';
 import { useState } from 'react';
@@ -6,6 +7,7 @@ import { WEBRTC_PATH } from '../lib/app-route';
 import { copyText } from '../lib/clipboard';
 import { cn } from '../lib/utils';
 import type { WsStatus } from '../net/platform-client';
+import { AudioSettingsButton } from './AudioSettings';
 import { useToast } from './Toast';
 
 const WS_LABEL: Record<WsStatus, string> = {
@@ -109,7 +111,7 @@ export function PlatformHeader({ roomCode, gameName, wsStatus, roundActive, onLe
     );
 
   return (
-    <header className="relative z-30 flex h-[52px] shrink-0 items-center gap-1.5 border-b bg-base-950/95 px-2 md:h-[60px] md:gap-3 md:px-5">
+    <header className="relative z-30 flex h-[52px] shrink-0 items-center gap-1 border-b bg-base-950/95 px-2 sm:gap-1.5 md:h-[60px] md:gap-3 md:px-5">
       <Brand compact />
       <span className="hidden min-w-0 truncate text-[13px] text-ivory-200/60 md:inline">· {gameName}</span>
       <div className="min-w-0 flex-1" />
@@ -134,6 +136,7 @@ export function PlatformHeader({ roomCode, gameName, wsStatus, roundActive, onLe
       >
         <Link2 className="size-4" />
       </button>
+      <AudioSettingsButton />
       <WebrtcMonitorLink onOpen={onOpenWebrtc} />
       <WsStatusBadge status={wsStatus} compact />
       <button

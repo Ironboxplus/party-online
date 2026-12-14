@@ -36,10 +36,10 @@ export interface SpyfallTimingConfig {
 }
 
 export const DEFAULT_SPYFALL_TIMING: SpyfallTimingConfig = {
-  discussionDurationMs: 300_000,
-  accusationDurationMs: 25_000,
-  finalVoteDurationMs: 30_000,
-  spyLastGuessDurationMs: 25_000,
+  discussionDurationMs: 360_000,
+  accusationDurationMs: 45_000,
+  finalVoteDurationMs: 60_000,
+  spyLastGuessDurationMs: 45_000,
 };
 
 export interface SpyfallFixedSelection {

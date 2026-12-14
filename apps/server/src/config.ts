@@ -18,9 +18,9 @@ export interface ServerTimingConfig {
 }
 
 export const DEFAULT_SERVER_TIMING_CONFIG: ServerTimingConfig = {
-  nightPhaseDurationMs: 12_000,
-  dayDurationMs: 180_000,
-  votingDurationMs: 30_000,
+  nightPhaseDurationMs: 15_000,
+  dayDurationMs: 300_000,
+  votingDurationMs: 60_000,
   hostDisconnectTimeoutMs: 30_000,
   roomIdleTtlMs: 3_600_000,
   gcIntervalMs: 60_000,

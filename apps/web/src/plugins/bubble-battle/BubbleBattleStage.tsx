@@ -2,6 +2,7 @@
 // 服务端 bubble_shot_fx 驱动飞行 / 爆裂 / 塌方 / 屏震 / 冰霜特效）→ 战绩结算。
 // 操控：电脑鼠标瞄准、左键发射、右键或空格交换、A/D 或方向键微调、回车发射；
 // 手机单指按住拖动瞄准、松手发射（拖回发射口下方松手取消），底部大号操控栏兜底。
+// 声画：逐发音效经全局音景引擎合成（操控栏喇叭键即全局「游戏音效」开关）；开局 / 出局 / 冠军播报与 3 连击以上的剧场光晕见 narration.ts。
 import {
   BUBBLE_BATTLE_DIFFICULTIES,
   BUBBLE_BATTLE_META,
@@ -34,12 +35,15 @@ import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as
 import { GoldButton, LobbyReadyStart } from '../../components/LobbyControls';
 import { MemberSeat, seatVoiceOf } from '../../components/MemberSeat';
 import { isEditableTarget, useAnimationLoop, useCanvasSurface, type CanvasSurface } from '../../lib/canvas-surface';
+import { getGameAudio, useAudioPrefs } from '../../lib/game-audio';
 import { tintOf } from '../../lib/player-colors';
+import { performBeats, useSnapshotBeats } from '../../lib/stage-fx';
 import { useServerNow } from '../../lib/time';
 import { cn } from '../../lib/utils';
 import type { PlatformClient } from '../../net/platform-client';
 import type { GameStageProps } from '../types';
 import { BoardFx, BubbleSprites, fitBoard, renderBoard, toBoardPoint } from './board-render';
+import { bubbleBeats, bubbleComboBeats } from './narration';
 import { createBubbleSfx, type BubbleSfx } from './sound';
 import {
   BUBBLE_PHASE_ZH,
@@ -66,13 +70,10 @@ const BOARD_PAD = 4;
 export function BubbleBattleStage({ snapshot: s, room, client, voice, clockOffsetMs, busy, footerDock }: GameStageProps<BubbleBattleSnapshot>) {
   const isHost = room.hostPlayerId === s.myPlayerId;
   const sfx = useMemo(() => createBubbleSfx(), []);
-  useEffect(() => () => sfx.dispose(), [sfx]);
-  const [muted, setMuted] = useState(() => sfx.muted());
-  const toggleMute = () => {
-    sfx.setMuted(!muted);
-    setMuted(!muted);
-    if (muted) sfx.unlock();
-  };
+  // 快捷静音键与顶栏声音设置共用全局「游戏音效」开关（打开时借这次点击解锁音频）
+  const muted = !useAudioPrefs().sfxEnabled;
+  const toggleMute = () => getGameAudio().setPrefs({ sfxEnabled: muted });
+  useSnapshotBeats(s, bubbleBeats);
 
   return (
     <div data-testid="bubble-battle-phase" data-phase={s.phase} className="bubble-field relative flex h-full min-h-0 flex-col">
@@ -381,6 +382,7 @@ function BubbleArena({
           case 'shot': {
             const p = ev.payload;
             fxFor(p.playerId).onShot(p, t);
+            if (p.playerId === snap.myPlayerId) performBeats(bubbleComboBeats(p.combo));
             if (p.attackTargetId) {
               const targetFx = fxFor(p.attackTargetId);
               if (p.freezeAppliedMs > 0) targetFx.onFrozen();

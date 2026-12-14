@@ -1,4 +1,5 @@
 // 插件 1：一夜狼人杀（3–10 人、11 角色）。把定稿 v2 的议事台、阶段轨与底栏接到服务端真实 WerewolfSnapshot 与权威命令。
+// 法官播报、阶段转场与音效由 narration.ts 按快照变化给出（入夜 / 各角色睁眼 / 天亮 / 投票 / 结算），投票最后 5 秒心跳倒计时。
 import {
   isPlayerSeatId,
   type NightActionPayload,
@@ -10,6 +11,8 @@ import {
 import { ArrowLeftRight, Eye } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useToast } from '../../components/Toast';
+import { getGameAudio } from '../../lib/game-audio';
+import { useCountdownTicks, useSnapshotBeats } from '../../lib/stage-fx';
 import { computePhaseClock, useServerNow } from '../../lib/time';
 import type { GameStageProps } from '../types';
 import { ActionCenter } from './BottomBar';
@@ -18,6 +21,7 @@ import type { SeatVoice } from '../../components/SeatMarks';
 import { IdentityFocusBar, ResolutionChain } from './IdentityFocus';
 import { PhaseRail } from './PhaseRail';
 import { RoleConfigSheet } from './RoleConfigSheet';
+import { werewolfBeats } from './narration';
 import {
   alliesFrom,
   chipsFrom,
@@ -164,12 +168,17 @@ export function WerewolfStage({ snapshot, room, client, voice, clockOffsetMs, bu
   const now = useServerNow(clockOffsetMs);
   const clock = computePhaseClock(snapshot.phaseStartedAt, snapshot.phaseEndsAt, now);
 
+  useSnapshotBeats(snapshot, werewolfBeats);
+  useCountdownTicks(snapshot.phaseEndsAt, clockOffsetMs, snapshot.phase === 'VOTING');
+
   // ---------------------------------------------------------------- 命令
 
   const submitNight = (action: NightActionPayload) => {
     const w = snapshot.myActionWindow;
     if (!w) return;
-    client.send({ event: 'submit_night_action', roundId: w.roundId, phaseId: w.phaseId, action });
+    if (client.send({ event: 'submit_night_action', roundId: w.roundId, phaseId: w.phaseId, action }) !== null) {
+      getGameAudio().playCue(action.actionType === 'SKIP_ACTION' ? 'ui_tap' : 'ui_confirm');
+    }
     setDraft([]);
   };
 
@@ -197,11 +206,11 @@ export function WerewolfStage({ snapshot, room, client, voice, clockOffsetMs, bu
   const start = () => client.send({ event: 'start_game' });
   const dayReady = () => {
     if (!roundId || !me?.playerId) return;
-    client.send({ event: 'ready_to_vote', roundId, ready: !readyToVote.has(me.playerId) });
+    if (client.send({ event: 'ready_to_vote', roundId, ready: !readyToVote.has(me.playerId) }) !== null) getGameAudio().playCue('ui_tap');
   };
   const lockVote = () => {
     if (!roundId || !aim || !isPlayerSeatId(aim)) return;
-    client.send({ event: 'submit_vote', roundId, targetSeatId: aim });
+    if (client.send({ event: 'submit_vote', roundId, targetSeatId: aim }) !== null) getGameAudio().playCue('vote_lock');
   };
   const returnLobby = () => {
     if (roundId) client.send({ event: 'return_to_lobby', roundId });
