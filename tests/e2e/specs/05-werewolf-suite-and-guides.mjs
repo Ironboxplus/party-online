@@ -225,6 +225,7 @@ async function verifySixPlayerClassicWerewolf(browser) {
   ];
 
   const { server, info } = await startE2eServer({
+    voiceConfig: {},
     classicWerewolfOptions: {
       fixedDealProvider: () => classicDeal,
       timing: {

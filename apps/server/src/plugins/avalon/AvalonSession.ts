@@ -158,7 +158,9 @@ export class AvalonSession {
       ...DEFAULT_AVALON_TIMING,
       ...options.timing,
     };
-    this.rng = options.rng ?? Math.random;
+    this.rng =
+      options.rng ??
+      (() => crypto.randomInt(0, 0x1_0000_0000) / 0x1_0000_0000);
     this.fixedRoleProvider = options.fixedRoleProvider;
     this.fixedInitialLeaderIndex = options.fixedInitialLeaderIndex;
     this.openMicPolicy = createMediaPolicy({
@@ -188,6 +190,15 @@ export class AvalonSession {
 
   onMemberLeft(): void {
     this.syncLobbyDefaultConfigIfUnset();
+    if (
+      this.roundState === null &&
+      this.configCustomized &&
+      this.host.getMembers().length < 7 &&
+      this.lobbyConfig.enableLadyOfLake
+    ) {
+      this.lobbyConfig = { ...this.lobbyConfig, enableLadyOfLake: false };
+      this.host.broadcastSnapshots();
+    }
   }
 
   private clearPhaseTimer(): void {
@@ -278,7 +289,12 @@ export class AvalonSession {
 
     if (count >= AVALON_MIN_PLAYERS && count <= AVALON_MAX_PLAYERS) {
       const check = validateAvalonConfig(count, nextConfig);
-      if (!check.valid) {
+      const isRelaxingOnly =
+        (!nextConfig.usePercivalMorgana || this.lobbyConfig.usePercivalMorgana) &&
+        (!nextConfig.useMordred || this.lobbyConfig.useMordred) &&
+        (!nextConfig.useOberon || this.lobbyConfig.useOberon) &&
+        (!nextConfig.enableLadyOfLake || this.lobbyConfig.enableLadyOfLake);
+      if (!check.valid && !isRelaxingOnly) {
         return {
           ok: false,
           code: 'INVALID_ROLE_CONFIG',

@@ -57,6 +57,7 @@ const SHADE_DARK: Record<BubbleKind, string> = {
 };
 
 export class BubbleSprites {
+  private static readonly MAX_ENTRIES = 64;
   private readonly cache = new Map<string, HTMLCanvasElement>();
 
   /** 取半径 radiusPx（设备像素）的球体精灵。 */
@@ -65,6 +66,17 @@ export class BubbleSprites {
     const key = `${kind}|${r}`;
     const hit = this.cache.get(key);
     if (hit) return hit;
+    if (this.cache.size >= BubbleSprites.MAX_ENTRIES) {
+      const oldestKey = this.cache.keys().next().value;
+      if (oldestKey !== undefined) {
+        const old = this.cache.get(oldestKey);
+        if (old) {
+          old.width = 0;
+          old.height = 0;
+        }
+        this.cache.delete(oldestKey);
+      }
+    }
     const pad = Math.ceil(r * 0.25);
     const size = (r + pad) * 2;
     const c = document.createElement('canvas');
@@ -74,6 +86,14 @@ export class BubbleSprites {
     if (g) paintSphere(g, kind, size / 2, size / 2, r);
     this.cache.set(key, c);
     return c;
+  }
+
+  clear(): void {
+    for (const c of this.cache.values()) {
+      c.width = 0;
+      c.height = 0;
+    }
+    this.cache.clear();
   }
 
   /** 精灵外扩留白占半径的比例（绘制时据此放大目标矩形）。 */

@@ -115,23 +115,32 @@ export function IdentityFocusBar({
   return (
     <FocusShell testId="werewolf-identity-focus">
       <div className="flex min-w-0 items-center gap-2.5 md:flex-1">
-        <RoleExplain role={init} status={covered ? null : focus.statusZh} note={covered ? null : (focus.note?.text ?? null)}>
+        {covered ? (
           <button
             type="button"
             data-testid="my-initial-role"
             data-role={init}
-            aria-label={covered ? '我的身份已遮住，点击查看说明' : `我的初始身份：${def.nameZh}，点击查看说明`}
+            aria-label="我的身份已遮住，点击重新显示"
+            onClick={onToggleCover}
             className="relative grid size-11 shrink-0 place-items-center rounded-full transition active:scale-95"
           >
-            {covered ? (
-              <span className="grid size-10 place-items-center rounded-full bg-base-900 ring-1 ring-ivory-200/25">
-                <EyeOff className="size-5 text-ivory-200/70" />
-              </span>
-            ) : (
-              <RoleToken role={init} size={40} showLabel />
-            )}
+            <span className="grid size-10 place-items-center rounded-full bg-base-900 ring-1 ring-ivory-200/25">
+              <EyeOff className="size-5 text-ivory-200/70" />
+            </span>
           </button>
-        </RoleExplain>
+        ) : (
+          <RoleExplain role={init} status={focus.statusZh} note={focus.note?.text ?? null}>
+            <button
+              type="button"
+              data-testid="my-initial-role"
+              data-role={init}
+              aria-label={`我的初始身份：${def.nameZh}，点击查看说明`}
+              className="relative grid size-11 shrink-0 place-items-center rounded-full transition active:scale-95"
+            >
+              <RoleToken role={init} size={40} showLabel />
+            </button>
+          </RoleExplain>
+        )}
 
         <div className="min-w-0 flex-1 leading-tight" aria-live="polite">
           {covered ? (

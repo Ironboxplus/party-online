@@ -133,13 +133,18 @@ function latestPolicy(a: MediaPolicy | null, b: MediaPolicy | null): MediaPolicy
   return b.updatedAt >= a.updatedAt ? b : a;
 }
 
+/** 纯瞬态实时信号不进入增量积压队列，避免 12 人高频光标撑爆 PLUGIN_BACKLOG_CAP 导致盘面增量丢弃。 */
+const TRANSIENT_PLUGIN_EVENT_KINDS = new Set(['minesweeper_cursor', 'bubble_aim_updated']);
+
 export class PlatformClient {
   private state: PlatformState;
   private readonly listeners = new Set<() => void>();
   private readonly pluginListeners = new Set<(e: PluginEvent) => void>();
   private readonly settledListeners = new Set<(commandId: string, ok: boolean) => void>();
-  /** 自最近一次房间快照以来收到的 plugin_event；null 表示已溢出作废。 */
+  /** 自最近一次房间快照以来收到的状态增量 plugin_event；null 表示已溢出作废。 */
   private pluginBacklog: PluginEvent[] | null = [];
+  /** 已发出、尚未收到回执的普通命令号（断线时统一结算为失败，防发射冷却等状态永久卡死）。 */
+  private readonly pendingCommandIds = new Set<string>();
   /** 已发出、尚未收到回执的 gameSignal 命令号（回执静默消化）。 */
   private readonly signalIds = new Set<string>();
   private socket: WebSocketLike | null = null;
@@ -197,6 +202,7 @@ export class PlatformClient {
 
   private settle(commandId: string | undefined, ok: boolean): void {
     if (commandId === undefined) return;
+    this.pendingCommandIds.delete(commandId);
     for (const fn of this.settledListeners) fn(commandId, ok);
   }
 
@@ -289,6 +295,9 @@ export class PlatformClient {
     this.entryCommandId = null;
     this.reconnectCommandId = null;
     this.signalIds.clear();
+    if (this.pendingCommandIds.size > 0) {
+      for (const id of [...this.pendingCommandIds]) this.settle(id, false);
+    }
     this.set({ inFlightCommandId: null, entryPending: null });
     if (code === SESSION_REPLACED_CLOSE_CODE || this.state.status === 'replaced') {
       this.set({ status: 'replaced' });
@@ -431,7 +440,7 @@ export class PlatformClient {
         return;
       }
       case 'plugin_event': {
-        if (this.pluginBacklog) {
+        if (this.pluginBacklog && !TRANSIENT_PLUGIN_EVENT_KINDS.has(msg.kind)) {
           if (this.pluginBacklog.length < PLUGIN_BACKLOG_CAP) this.pluginBacklog.push(msg);
           else this.pluginBacklog = null;
         }
@@ -477,6 +486,7 @@ export class PlatformClient {
       this.notify('与服务器的连接尚未就绪，请稍候再试', 'error');
       return null;
     }
+    this.pendingCommandIds.add(commandId);
     this.set({ inFlightCommandId: commandId });
     return commandId;
   }

@@ -51,6 +51,8 @@ export interface BubbleBattleSessionOptions {
   readonly defaultDifficulty?: BubbleBattleDifficulty;
   readonly fireCooldownMs?: number;
   readonly frozenFireCooldownMs?: number;
+  readonly swapCooldownMs?: number;
+  readonly aimThrottleMs?: number;
   readonly freezeDurationMs?: number;
   /** 覆盖自然压顶初始周期（ms）；传 0 关闭自然压顶（测试确定性对局用）。 */
   readonly pressureIntervalMs?: number;
@@ -80,6 +82,8 @@ interface PlayerRoundState {
   pendingGarbageCountdown: number;
   frozenUntil: number;
   lastFiredAt: number | null;
+  lastSwappedAt: number | null;
+  lastAimBroadcastAt: number | null;
   aimAngleRad: number;
   currentBubble: BubbleKind;
   nextBubble: BubbleKind;
@@ -112,6 +116,8 @@ export class BubbleBattleSession {
   private readonly host: GamePluginHost;
   private readonly fireCooldownMs: number;
   private readonly frozenFireCooldownMs: number;
+  private readonly swapCooldownMs: number;
+  private readonly aimThrottleMs: number;
   private readonly freezeDurationMs: number;
   private readonly pressureIntervalOverrideMs: number | undefined;
   private readonly minPressureIntervalOverrideMs: number | undefined;
@@ -142,6 +148,11 @@ export class BubbleBattleSession {
       this.fireCooldownMs,
       options.frozenFireCooldownMs ?? BUBBLE_FROZEN_FIRE_COOLDOWN_MS,
     );
+    this.swapCooldownMs = Math.max(
+      0,
+      options.swapCooldownMs ?? (this.fireCooldownMs > 0 ? 150 : 0),
+    );
+    this.aimThrottleMs = Math.max(0, options.aimThrottleMs ?? 55);
     this.freezeDurationMs = Math.max(
       500,
       options.freezeDurationMs ?? BUBBLE_FREEZE_DURATION_MS,
@@ -276,6 +287,8 @@ export class BubbleBattleSession {
         pendingGarbageCountdown: 0,
         frozenUntil: 0,
         lastFiredAt: null,
+        lastSwappedAt: null,
+        lastAimBroadcastAt: null,
         aimAngleRad: 0,
         currentBubble,
         nextBubble,
@@ -343,6 +356,16 @@ export class BubbleBattleSession {
     const clampedAngle = clampBubbleAimAngle(angleRad);
     player.aimAngleRad = clampedAngle;
 
+    const now = this.now();
+    if (
+      this.aimThrottleMs > 0 &&
+      player.lastAimBroadcastAt !== null &&
+      now - player.lastAimBroadcastAt < this.aimThrottleMs
+    ) {
+      return { ok: true };
+    }
+    player.lastAimBroadcastAt = now;
+
     // 轻量瞄准角度同步：仅广播 plugin_event，绝不触发全盘大快照刷新
     this.host.broadcastEvent({
       event: 'plugin_event',
@@ -363,6 +386,20 @@ export class BubbleBattleSession {
     if (!validated.ok) return validated.outcome;
 
     const { state, player } = validated;
+    const now = this.now();
+    if (
+      this.swapCooldownMs > 0 &&
+      player.lastSwappedAt !== null &&
+      now - player.lastSwappedAt < this.swapCooldownMs
+    ) {
+      return {
+        ok: false,
+        code: 'RATE_LIMITED',
+        messageZh: ERROR_MESSAGES.RATE_LIMITED,
+      };
+    }
+    player.lastSwappedAt = now;
+
     const prevCurrent = player.currentBubble;
     player.currentBubble = player.nextBubble;
     player.nextBubble = prevCurrent;

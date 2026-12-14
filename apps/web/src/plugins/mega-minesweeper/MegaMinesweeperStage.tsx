@@ -425,6 +425,7 @@ function MinesweeperArena({
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
       if (e.ctrlKey || e.metaKey || e.altKey || isEditableTarget(e.target)) return;
+      if (document.querySelector('[role="dialog"]')) return;
       if (e.key === ' ' || e.key === 'Spacebar') {
         if (e.target instanceof HTMLButtonElement) return;
         e.preventDefault();
@@ -443,16 +444,31 @@ function MinesweeperArena({
       spaceHeld.current = false;
       if (canvasRef.current) canvasRef.current.style.cursor = '';
     };
-    const blur = () => {
+    const resetPointers = () => {
       spaceHeld.current = false;
+      if (canvasRef.current) canvasRef.current.style.cursor = '';
+      touches.current.clear();
+      gesture.current = { kind: 'none' };
+      numberDownRef.current = null;
+      if (longPressRef.current) {
+        clearTimeout(longPressRef.current.timer);
+        longPressRef.current = null;
+      }
+      setPressed(null);
+      needsDraw.current = true;
+    };
+    const onVisibility = () => {
+      if (document.hidden) resetPointers();
     };
     window.addEventListener('keydown', down);
     window.addEventListener('keyup', up);
-    window.addEventListener('blur', blur);
+    window.addEventListener('blur', resetPointers);
+    document.addEventListener('visibilitychange', onVisibility);
     return () => {
       window.removeEventListener('keydown', down);
       window.removeEventListener('keyup', up);
-      window.removeEventListener('blur', blur);
+      window.removeEventListener('blur', resetPointers);
+      document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [resetView, zoomBy]);
 
@@ -546,7 +562,7 @@ function MinesweeperArena({
       const hit = cellAt(p);
       if (!hit) return;
       const c = store.cells[hit.idx];
-      if (c?.s === 'H' && live.current.participant && live.current.s.phase === 'PLAYING') {
+      if (c?.s === 'H' && live.current.participant && live.current.s.phase === 'PLAYING' && live.current.tool !== 'pan') {
         const id = e.pointerId;
         const target = hit.idx;
         longPressRef.current = {
@@ -733,6 +749,7 @@ function MinesweeperArena({
             onPointerMove={onPointerMove}
             onPointerUp={(e) => endPointer(e, false)}
             onPointerCancel={(e) => endPointer(e, true)}
+            onLostPointerCapture={(e) => endPointer(e, true)}
             onPointerLeave={(e) => {
               if (e.pointerType === 'mouse') updateHover(null);
             }}

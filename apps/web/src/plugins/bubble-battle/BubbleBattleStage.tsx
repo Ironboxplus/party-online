@@ -293,6 +293,9 @@ function BubbleArena({
 
   // 发射节流：上一发收到回执后才开始计冷却（回执晚于服务端结算，按回执计时不会被服务端判为过快）
   const fireRef = useRef<{ pendingId: string | null; readyAt: number; cooldown: number }>({ pendingId: null, readyAt: 0, cooldown: s.fireCooldownMs });
+  useEffect(() => {
+    fireRef.current.pendingId = null;
+  }, [s.roundId]);
   useEffect(
     () =>
       client.onCommandSettled((id, ok) => {
@@ -406,6 +409,7 @@ function BubbleArena({
     if (!alive) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.ctrlKey || e.metaKey || e.altKey || isEditableTarget(e.target)) return;
+      if (document.querySelector('[role="dialog"]')) return;
       const onButton = e.target instanceof HTMLButtonElement;
       switch (e.key) {
         case 'a':
@@ -440,6 +444,7 @@ function BubbleArena({
   // ---------------------------------------------------------------- 画布与渲染循环
 
   const sprites = useMemo(() => new BubbleSprites(), []);
+  useEffect(() => () => sprites.clear(), [sprites]);
   const mainRef = useRef<HTMLCanvasElement>(null);
   const mainSurface = useCanvasSurface(mainRef);
   const mainCache = useRef<TrajectoryCache>({ grid: null, aim: 0, result: null });

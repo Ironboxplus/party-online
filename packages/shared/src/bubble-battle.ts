@@ -1214,13 +1214,14 @@ export function applyGarbageRows(
     }
   }
 
-  // 生成顶部新增攻击行（每行保留 1 个随机策略缺口，避免同色水平三连送分）
+  // 生成顶部新增攻击行（每行保留 1 个随机策略缺口，避免同色水平三连送分，且避开最左/最右边缘支撑位）
   const rng = createSeededRng(seed);
   const actualNewRows = Math.min(rowsToAdd, BUBBLE_GRID_ROWS);
   for (let row = 0; row < actualNewRows; row++) {
     const dstRow = nextGrid[row]!;
     const cols = dstRow.length;
-    const gapCol = Math.floor(rng() * cols);
+    const gapCol =
+      cols >= 3 ? 1 + Math.floor(rng() * (cols - 2)) : Math.floor(rng() * cols);
     for (let col = 0; col < cols; col++) {
       if (col === gapCol) {
         dstRow[col] = null;
@@ -1237,6 +1238,15 @@ export function applyGarbageRows(
         picked = BUBBLE_NORMAL_COLORS[colorIdx]!;
       }
       dstRow[col] = picked;
+    }
+  }
+
+  // 压行跨奇偶拓扑翻转或策略缺口可能产生无顶部支撑的孤岛泡泡：立即就地清理，绝不留给后续空枪白送塌方分与攻击行
+  const orphaned = findFloatingBubbleCoords(nextGrid);
+  for (const coord of orphaned) {
+    const rowArr = nextGrid[coord.row];
+    if (rowArr && coord.col < rowArr.length) {
+      rowArr[coord.col] = null;
     }
   }
 

@@ -159,10 +159,11 @@ async function verifyMegaMinesweeperE2e(browser) {
 
     await waitUntil(
       async () => {
-        const text = await p0.page.getByTestId('minesweeper-leaderboard').innerText();
-        return /[1-9]\d*/.test(text);
+        const bar = await p0.page.getByTestId('minesweeper-territory-bar').innerText();
+        const pct = Number.parseInt(bar.replace(/[^0-9]/g, ''), 10);
+        return Number.isFinite(pct) && pct > 0;
       },
-      { timeoutMs: 10_000, label: 'minesweeper leaderboard updates after safe first click' },
+      { timeoutMs: 10_000, label: 'minesweeper territory progress > 0% after safe first click' },
     );
 
     // 手机端测试切换插旗/拖动工具与缩放
@@ -277,7 +278,7 @@ async function verifyAvalonAndPopoversE2e(browser) {
     await Promise.all(
       players.map((p) => waitForTestIdAttr(p, 'avalon-phase', 'data-phase', 'GAME_OVER')),
     );
-    assert.equal(await p0.page.getByTestId('avalon-game-over').getAttribute('data-winner'), 'EVIL');
+    assert.equal(await p0.page.getByTestId('avalon-game-over').getAttribute('data-winner'), 'evil');
 
     // 验证投票历史矩阵抽屉（390px 零横向溢出）
     await p4.page.getByTestId('avalon-history-btn').click();
