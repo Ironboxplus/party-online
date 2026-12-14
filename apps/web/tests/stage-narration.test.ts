@@ -278,7 +278,7 @@ describe('谁是间谍', () => {
       disagreedPlayerIds: [],
       endsAt: 0,
     };
-    const accusing = { ...discussing, activeAccusation: accusation };
+    const accusing = { ...discussing, phase: 'ACCUSING' as const, activeAccusation: accusation };
     expect(spyfallBeats(discussing, accusing)[0]).toMatchObject({ speak: '甲指认乙是间谍，请表决', cue: 'spy_alert', impact: { tone: 'red' } });
     expect(speech(spyfallBeats(accusing, discussing))).toEqual(['指认未通过，审讯继续']);
   });

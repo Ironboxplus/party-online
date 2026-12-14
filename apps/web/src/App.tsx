@@ -15,7 +15,9 @@ import { RoomChatPanel, useChatArrivalCue, useRoomChatUnread } from './component
 import { ToastProvider, useToast } from './components/Toast';
 import { VoiceDock } from './components/VoiceDock';
 import { useAppRoute, type AppRoute } from './lib/app-route';
+import { getGameAudio } from './lib/game-audio';
 import { serverMuteCopy } from './lib/media-policy-text';
+import { cancelPendingBeats } from './lib/stage-fx';
 import { initialOf, tintOf } from './lib/player-colors';
 import { browserSessionStorage, loadNickname, saveNickname, type StoredSession } from './net/credentials';
 import { usePlatformSocket, type PlatformSocket } from './net/usePlatformSocket';
@@ -153,6 +155,20 @@ function RoomShell({ socket, session, route, navigate }: { socket: PlatformSocke
   const [chatOpen, setChatOpen] = useState(false);
   const chatUnread = useRoomChatUnread(chatMessages, selfId, chatOpen);
   useChatArrivalCue(chatMessages, selfId);
+  // 离房或对局回到大厅时立刻清掉未触发的延迟节拍与残留法官播报
+  useEffect(() => {
+    if (game.phase === 'LOBBY') {
+      cancelPendingBeats();
+      getGameAudio().stopNarration();
+    }
+  }, [game.phase]);
+  useEffect(
+    () => () => {
+      cancelPendingBeats();
+      getGameAudio().stopNarration();
+    },
+    [],
+  );
   // 公屏与语音共用本人有效发言权：服务端关闭发言（夜晚 / 出局亡灵）时同时禁用聊天输入
   const chatMuted = voicePolicy && !voicePolicy.canPublishAudio ? serverMuteCopy(voicePolicy.reason) : null;
 

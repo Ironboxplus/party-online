@@ -227,14 +227,27 @@ function makeKit(g: AudioGraph): SynthKit {
   const { ctx } = g;
   const MIN = 0.0001;
 
-  const route = (node: AudioNode, wet = 0) => {
+  const disconnectAll = (nodes: readonly (AudioNode | null | undefined)[]) => {
+    for (const n of nodes) {
+      if (!n) continue;
+      try {
+        n.disconnect();
+      } catch {
+        /* 忽略已断开节点 */
+      }
+    }
+  };
+
+  const route = (node: AudioNode, wet = 0): GainNode | null => {
     node.connect(g.master);
     if (wet > 0) {
       const send = ctx.createGain();
       send.gain.value = wet;
       node.connect(send);
       send.connect(g.space);
+      return send;
     }
+    return null;
   };
 
   /** 指数包络：静音 → 峰值 → 静音；起音不超过时长的六成。 */
@@ -253,16 +266,18 @@ function makeKit(g: AudioGraph): SynthKit {
     if (o.detune) osc.detune.value = o.detune;
     const amp = ctx.createGain();
     envelope(amp.gain, at, o.gain, o.attack ?? 0.005, at + o.dur);
+    let filter: BiquadFilterNode | null = null;
     if (o.lowpass) {
-      const f = ctx.createBiquadFilter();
-      f.type = 'lowpass';
-      f.frequency.value = o.lowpass;
-      osc.connect(f);
-      f.connect(amp);
+      filter = ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.value = o.lowpass;
+      osc.connect(filter);
+      filter.connect(amp);
     } else {
       osc.connect(amp);
     }
-    route(amp, o.wet);
+    const send = route(amp, o.wet);
+    osc.onended = () => disconnectAll([osc, filter, amp, send]);
     osc.start(at);
     osc.stop(at + o.dur + 0.05);
   };
@@ -280,7 +295,8 @@ function makeKit(g: AudioGraph): SynthKit {
     envelope(amp.gain, at, o.gain, o.attack ?? 0.002, at + o.dur);
     src.connect(f);
     f.connect(amp);
-    route(amp, o.wet);
+    const send = route(amp, o.wet);
+    src.onended = () => disconnectAll([src, f, amp, send]);
     src.start(at, Math.random() * (NOISE_SECONDS - 0.5));
     src.stop(at + o.dur + 0.05);
   };
@@ -292,10 +308,12 @@ function makeKit(g: AudioGraph): SynthKit {
     osc.frequency.setValueAtTime(first ? first[1] : 440, at + (first ? first[0] : 0));
     for (const [dt, f] of rest) osc.frequency.linearRampToValueAtTime(f, at + dt);
     const end = at + o.dur;
+    let lfo: OscillatorNode | null = null;
+    let depth: GainNode | null = null;
     if (o.vibrato) {
-      const lfo = ctx.createOscillator();
+      lfo = ctx.createOscillator();
       lfo.frequency.value = o.vibrato.rate;
-      const depth = ctx.createGain();
+      depth = ctx.createGain();
       const from = at + (o.vibrato.delay ?? 0);
       depth.gain.setValueAtTime(0, at);
       depth.gain.linearRampToValueAtTime(o.vibrato.depth, Math.min(end, from + 0.2));
@@ -311,17 +329,19 @@ function makeKit(g: AudioGraph): SynthKit {
     amp.gain.exponentialRampToValueAtTime(Math.max(MIN * 2, o.gain), at + attack);
     amp.gain.setValueAtTime(Math.max(MIN * 2, o.gain), end - release);
     amp.gain.exponentialRampToValueAtTime(MIN, end);
+    let filter: BiquadFilterNode | null = null;
     if (o.bandpass) {
-      const f = ctx.createBiquadFilter();
-      f.type = 'bandpass';
-      f.frequency.value = o.bandpass;
-      f.Q.value = o.q ?? 2;
-      osc.connect(f);
-      f.connect(amp);
+      filter = ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.value = o.bandpass;
+      filter.Q.value = o.q ?? 2;
+      osc.connect(filter);
+      filter.connect(amp);
     } else {
       osc.connect(amp);
     }
-    route(amp, o.wet);
+    const send = route(amp, o.wet);
+    osc.onended = () => disconnectAll([osc, lfo, depth, filter, amp, send]);
     osc.start(at);
     osc.stop(end + 0.05);
   };
@@ -371,17 +391,23 @@ function makeKit(g: AudioGraph): SynthKit {
       amp.gain.exponentialRampToValueAtTime(Math.max(MIN * 2, gain), at + attack);
       amp.gain.setValueAtTime(Math.max(MIN * 2, gain), at + dur * 0.6);
       amp.gain.exponentialRampToValueAtTime(MIN, end);
+      const oscs: OscillatorNode[] = [];
       for (const cents of [-7, 7]) {
         const osc = ctx.createOscillator();
         osc.type = 'sawtooth';
         osc.frequency.value = freq;
         osc.detune.value = cents;
         osc.connect(f);
+        oscs.push(osc);
+      }
+      f.connect(amp);
+      const send = route(amp, wet);
+      const lastOsc = oscs[oscs.length - 1];
+      if (lastOsc) lastOsc.onended = () => disconnectAll([...oscs, f, amp, send]);
+      for (const osc of oscs) {
         osc.start(at);
         osc.stop(end + 0.05);
       }
-      f.connect(amp);
-      route(amp, wet);
     },
   };
 }
@@ -790,10 +816,21 @@ function browserSpeechDriver(): SpeechDriver | null {
   const synth = w.speechSynthesis;
   const Utterance = w.SpeechSynthesisUtterance;
   if (!synth || typeof Utterance !== 'function') return null;
+  // 持有活跃 Utterance 强引用防 Chrome/Safari 提前回收导致 onend 丢失，且规避 cancel() 后同步 speak() 吞句
+  let activeUtterance: SpeechSynthesisUtterance | null = null;
+  let deferredSpeak: ReturnType<typeof setTimeout> | null = null;
+  let justCanceledAt = 0;
+  const clearDeferred = () => {
+    if (deferredSpeak !== null) {
+      clearTimeout(deferredSpeak);
+      deferredSpeak = null;
+    }
+  };
   return {
     voices: () => synth.getVoices(),
     onVoicesChanged: (fn) => synth.addEventListener('voiceschanged', fn),
     speak(text, o) {
+      clearDeferred();
       const u = new Utterance(text);
       u.lang = o.voice?.lang ?? 'zh-CN';
       // 浏览器给出的语音对象原样传回
@@ -801,13 +838,38 @@ function browserSpeechDriver(): SpeechDriver | null {
       u.volume = o.volume;
       u.rate = 1;
       u.pitch = 0.95;
-      u.onend = () => o.onDone();
-      u.onerror = () => o.onDone();
-      if (synth.paused) synth.resume();
-      synth.speak(u);
+      const finish = () => {
+        if (activeUtterance === u) activeUtterance = null;
+        o.onDone();
+      };
+      u.onend = finish;
+      u.onerror = finish;
+      activeUtterance = u;
+      const fire = () => {
+        if (activeUtterance !== u) return;
+        if (synth.paused) synth.resume();
+        synth.speak(u);
+      };
+      const sinceCancel = Date.now() - justCanceledAt;
+      if (sinceCancel < 35) {
+        deferredSpeak = setTimeout(() => {
+          deferredSpeak = null;
+          fire();
+        }, 35 - sinceCancel);
+      } else {
+        fire();
+      }
     },
-    cancel: () => synth.cancel(),
+    cancel() {
+      clearDeferred();
+      activeUtterance = null;
+      if (synth.speaking || synth.pending) {
+        justCanceledAt = Date.now();
+        synth.cancel();
+      }
+    },
     prime() {
+      if (synth.speaking || synth.pending) return;
       const u = new Utterance(' ');
       u.volume = 0;
       synth.speak(u);
@@ -922,7 +984,7 @@ export function createGameAudio(deps: GameAudioDeps = {}): GameAudio {
           graph = buildGraph(audioFactory, prefs.volume);
           kit = makeKit(graph);
         }
-        if (graph.ctx.state === 'suspended') void graph.ctx.resume().catch(() => undefined);
+        if (graph.ctx.state !== 'running' && graph.ctx.state !== 'closed') void graph.ctx.resume().catch(() => undefined);
       } catch {
         // 创建失败（环境限制等）：不在每次手势里反复重试
         audioBroken = true;
@@ -1036,9 +1098,14 @@ export function getGameAudio(): GameAudio {
     shared = engine;
     if (typeof window !== 'undefined') {
       const onGesture = () => engine.unlock();
+      // iOS Safari 语音解锁需落在 touchend/click，触摸 pointerdown 留给随后的 touchend 避免过早消耗 primed
+      const onPointerDown = (e: PointerEvent) => {
+        if (e.pointerType !== 'touch') engine.unlock();
+      };
       const opts: AddEventListenerOptions = { capture: true, passive: true };
-      window.addEventListener('pointerdown', onGesture, opts);
+      window.addEventListener('pointerdown', onPointerDown, opts);
       window.addEventListener('touchend', onGesture, opts);
+      window.addEventListener('click', onGesture, opts);
       window.addEventListener('keydown', onGesture, opts);
     }
   }

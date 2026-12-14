@@ -541,6 +541,10 @@
   }
   .fx-mote {
     opacity: 0.3;
+    will-change: auto;
+  }
+  .fx-subtitle {
+    animation: fx-banner-life 3s ease forwards;
   }
   .fx-pop {
     animation: fx-banner-life 1s ease forwards;

@@ -84,14 +84,30 @@ function performBeat(b: StageBeat, interrupt: boolean) {
   if (b.pop) popText(b.pop);
 }
 
+const pendingBeatTimers = new Set<ReturnType<typeof setTimeout>>();
+
+/** 取消所有尚未触发的延迟节拍（离房、返回大厅或新阶段打断时调用，防止旧音效/旧播报串入）。 */
+export function cancelPendingBeats(): void {
+  for (const timer of pendingBeatTimers) clearTimeout(timer);
+  pendingBeatTimers.clear();
+}
+
 export function performBeats(beats: readonly StageBeat[]): void {
+  if (beats.some((b) => b.interrupt)) cancelPendingBeats();
   let interruptUsed = false;
   for (const b of beats) {
     // 同一时刻的多句台词是连续叙事（先报结果、再报下一阶段），只允许第一句打断更早的旧台词
     const interrupt = Boolean(b.interrupt) && !interruptUsed;
     if (b.speak && b.interrupt) interruptUsed = true;
-    if (b.delayMs && b.delayMs > 0) setTimeout(() => performBeat(b, false), b.delayMs);
-    else performBeat(b, interrupt);
+    if (b.delayMs && b.delayMs > 0) {
+      const timer = setTimeout(() => {
+        pendingBeatTimers.delete(timer);
+        performBeat(b, false);
+      }, b.delayMs);
+      pendingBeatTimers.add(timer);
+    } else {
+      performBeat(b, interrupt);
+    }
   }
 }
 
@@ -107,6 +123,7 @@ export function useSnapshotBeats<T>(snapshot: T, derive: (prev: T, next: T) => r
     if (before === null || before === snapshot) return;
     performBeats(derive(before, snapshot));
   }, [snapshot, derive]);
+  useEffect(() => () => cancelPendingBeats(), []);
 }
 
 /** 阶段最后几秒的心跳倒计时（按服务端时钟换算，每整秒一拍）。 */

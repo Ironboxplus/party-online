@@ -10,24 +10,28 @@ export function spyfallBeats(prev: SpyfallSnapshot, next: SpyfallSnapshot): Stag
   const newRound = prev.roundId !== next.roundId;
   const phaseChanged = newRound || prev.phase !== next.phase;
 
-  // 发起指认 / 指认未通过
+  // 发起指认 / 指认未通过（服务端表决未通过时将 phase 从 ACCUSING 切回 DISCUSSING 并清空 activeAccusation）
   const was = newRound ? null : prev.activeAccusation;
   const now = next.activeAccusation;
+  const accusationRejected =
+    !newRound && prev.phase === 'ACCUSING' && next.phase === 'DISCUSSING' && Boolean(was) && !now;
   if (now && (!was || was.accuserPlayerId !== now.accuserPlayerId || was.targetPlayerId !== now.targetPlayerId)) {
     beats.push({ speak: `${now.accuserNickname}指认${now.targetNickname}是间谍，请表决`, interrupt: true, tone: 'danger', cue: 'spy_alert', impact: { tone: 'red' } });
-  } else if (was && !now && !phaseChanged && next.phase === 'DISCUSSING') {
+  } else if (accusationRejected) {
     beats.push({ speak: '指认未通过，审讯继续', interrupt: true, cue: 'ui_tap' });
   }
 
   if (phaseChanged) {
     switch (next.phase) {
       case 'DISCUSSING':
-        beats.push({
-          speak: '谁是间谍开始，请查看自己的身份，轮流提问找出间谍',
-          interrupt: true,
-          cue: 'role_wake',
-          banner: { theme: 'quest_ok', title: '审讯开始', subtitle: '轮流提问，找出间谍' },
-        });
+        if (newRound || prev.phase === 'LOBBY') {
+          beats.push({
+            speak: '谁是间谍开始，请查看自己的身份，轮流提问找出间谍',
+            interrupt: true,
+            cue: 'role_wake',
+            banner: { theme: 'quest_ok', title: '审讯开始', subtitle: '轮流提问，找出间谍' },
+          });
+        }
         break;
       case 'ACCUSING':
         break;

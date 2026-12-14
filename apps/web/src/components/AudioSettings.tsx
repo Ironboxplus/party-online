@@ -44,7 +44,7 @@ export function AudioSettingsButton() {
           sideOffset={8}
           collisionPadding={8}
           onOpenAutoFocus={(e) => e.preventDefault()}
-          className="glass z-50 flex w-[min(300px,calc(100vw-16px))] flex-col gap-2.5 rounded-2xl p-3 text-ivory-100 shadow-[var(--shadow-float)] outline-none"
+          className="glass z-50 flex max-h-[calc(100dvh-72px)] w-[min(300px,calc(100vw-16px))] flex-col gap-2.5 overflow-y-auto rounded-2xl p-3 text-ivory-100 shadow-[var(--shadow-float)] outline-none"
         >
           <div className="flex items-center gap-2">
             <Volume2 className="size-4 text-gold" />

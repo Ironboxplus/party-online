@@ -82,9 +82,16 @@ export function classicBeats(prev: ClassicWerewolfSnapshot, next: ClassicWerewol
       case 'DAY_VOTE':
         beats.push({ speak: '发言结束，请投票放逐你怀疑的玩家', interrupt: true, cue: 'vote_lock', banner: { theme: 'vote', title: '进入公投放逐', subtitle: '请投出你怀疑的玩家' } });
         break;
-      case 'PK_VOTE':
-        beats.push({ speak: '出现平票，进入平票对决，请再次投票', interrupt: true, cue: 'vote_lock', banner: { theme: 'vote', title: '平票对决', subtitle: '只能在平票玩家之间投票' } });
+      case 'PK_VOTE': {
+        const alreadyAnnounced = !newRound && Boolean(next.lastVoteSummaryZh && next.lastVoteSummaryZh !== prev.lastVoteSummaryZh);
+        beats.push({
+          speak: alreadyAnnounced ? '请再次投票' : '出现平票，进入平票对决，请再次投票',
+          interrupt: true,
+          cue: 'vote_lock',
+          banner: { theme: 'vote', title: '平票对决', subtitle: '只能在平票玩家之间投票' },
+        });
         break;
+      }
       case 'GAME_OVER': {
         const over = next.gameOver;
         const title = over ? `${WINNER_ZH[over.winner]}！` : '对局结束';
