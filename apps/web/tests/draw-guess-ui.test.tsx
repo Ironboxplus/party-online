@@ -105,6 +105,7 @@ describe('你画我猜猜词流增量渲染', () => {
       <DrawGuessStage
         snapshot={game}
         room={snap.room}
+        myPlayerId={P1}
         client={client}
         voice={{} as LiveKitVoice}
         clockOffsetMs={0}

@@ -9,6 +9,9 @@
  * - ping/pong 估算服务端时钟偏移；
  * - 房间公屏聊天：快照 room.chatMessages 是历史，room_chat_message 是增量，二者按 id 去重保序合并到
  *   chatMessages（断线重连后由新快照补齐历史）；离房 / 换房时清空。
+ * - plugin_event 记录「自最近一次房间快照以来」的积压（有上限）：舞台懒加载挂载晚于快照时，
+ *   可按「当前快照 + 积压增量」还原状态（例如扫雷对局中只发增量、不重推快照）。
+ * - 高频可丢的实时信号（瞄准角度、光标）走 gameSignal：不占用命令在途状态，回执与拒绝都静默丢弃。
  */
 import {
   normalizeUserText,
@@ -66,6 +69,13 @@ type CommandBody = ClientEvent extends infer E
   : never;
 
 export const RECONNECT_BACKOFF_MS = [500, 1_000, 2_000, 4_000, 8_000] as const;
+/** 快照之后积压的 plugin_event 上限；超出后积压作废（不能再保证「快照 + 积压」完整）。 */
+export const PLUGIN_BACKLOG_CAP = 1_024;
+
+export interface PluginEventSubscribeOptions {
+  /** 订阅时先同步回放自最近一次房间快照以来收到的 plugin_event（积压溢出时不回放）。 */
+  readonly replaySinceSnapshot?: boolean;
+}
 const PING_INTERVAL_MS = 10_000;
 const SESSION_REPLACED_CLOSE_CODE = 4001;
 
@@ -127,6 +137,11 @@ export class PlatformClient {
   private state: PlatformState;
   private readonly listeners = new Set<() => void>();
   private readonly pluginListeners = new Set<(e: PluginEvent) => void>();
+  private readonly settledListeners = new Set<(commandId: string, ok: boolean) => void>();
+  /** 自最近一次房间快照以来收到的 plugin_event；null 表示已溢出作废。 */
+  private pluginBacklog: PluginEvent[] | null = [];
+  /** 已发出、尚未收到回执的 gameSignal 命令号（回执静默消化）。 */
+  private readonly signalIds = new Set<string>();
   private socket: WebSocketLike | null = null;
   private attempt = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -166,9 +181,28 @@ export class PlatformClient {
     return () => this.listeners.delete(fn);
   };
 
-  onPluginEvent(fn: (e: PluginEvent) => void): () => void {
+  onPluginEvent(fn: (e: PluginEvent) => void, options: PluginEventSubscribeOptions = {}): () => void {
+    if (options.replaySinceSnapshot && this.pluginBacklog) {
+      for (const e of [...this.pluginBacklog]) fn(e);
+    }
     this.pluginListeners.add(fn);
     return () => this.pluginListeners.delete(fn);
+  }
+
+  /** 命令收到回执（ok=true）或被拒绝（ok=false）时通知；gameSignal 不在此列。 */
+  onCommandSettled(fn: (commandId: string, ok: boolean) => void): () => void {
+    this.settledListeners.add(fn);
+    return () => this.settledListeners.delete(fn);
+  }
+
+  private settle(commandId: string | undefined, ok: boolean): void {
+    if (commandId === undefined) return;
+    for (const fn of this.settledListeners) fn(commandId, ok);
+  }
+
+  /** 新快照即新的状态基线：此前积压的增量已包含在快照里。 */
+  private resetPluginBacklog(): void {
+    this.pluginBacklog = [];
   }
 
   private set(patch: Partial<PlatformState>): void {
@@ -254,6 +288,7 @@ export class PlatformClient {
     this.clearTimers();
     this.entryCommandId = null;
     this.reconnectCommandId = null;
+    this.signalIds.clear();
     this.set({ inFlightCommandId: null, entryPending: null });
     if (code === SESSION_REPLACED_CLOSE_CODE || this.state.status === 'replaced') {
       this.set({ status: 'replaced' });
@@ -323,6 +358,7 @@ export class PlatformClient {
         if (msg.commandId === this.entryCommandId) this.entryCommandId = null;
         if (msg.commandId === this.reconnectCommandId) this.reconnectCommandId = null;
         const sameRoom = this.state.snapshot?.room.roomCode === msg.roomCode;
+        this.resetPluginBacklog();
         this.set({
           session,
           snapshot: msg.snapshot as GenericRoomSnapshot,
@@ -340,6 +376,7 @@ export class PlatformClient {
         if (!this.state.session) return;
         if (next.room.roomCode !== this.state.session.roomCode) return;
         if (cur && cur.room.roomCode === next.room.roomCode && next.stateVersion < cur.stateVersion) return;
+        this.resetPluginBacklog();
         this.set({
           snapshot: next,
           chatMessages: mergeById(this.state.chatMessages, next.room.chatMessages, ROOM_CHAT_CLIENT_CAP),
@@ -361,10 +398,15 @@ export class PlatformClient {
         return;
       }
       case 'command_ack': {
+        if (this.signalIds.delete(msg.commandId)) return;
         if (this.state.inFlightCommandId === msg.commandId) this.set({ inFlightCommandId: null });
+        this.settle(msg.commandId, true);
         return;
       }
       case 'command_error': {
+        // 实时信号可丢：过期的光标 / 瞄准被拒绝不打扰玩家
+        if (msg.commandId !== undefined && this.signalIds.delete(msg.commandId)) return;
+        this.settle(msg.commandId, false);
         const text = presentServerError(msg.code, msg.messageZh);
         const isReconnect = msg.commandId !== undefined && msg.commandId === this.reconnectCommandId;
         const isEntry = msg.commandId !== undefined && msg.commandId === this.entryCommandId;
@@ -389,6 +431,10 @@ export class PlatformClient {
         return;
       }
       case 'plugin_event': {
+        if (this.pluginBacklog) {
+          if (this.pluginBacklog.length < PLUGIN_BACKLOG_CAP) this.pluginBacklog.push(msg);
+          else this.pluginBacklog = null;
+        }
         for (const fn of this.pluginListeners) fn(msg);
         return;
       }
@@ -464,6 +510,17 @@ export class PlatformClient {
 
   gameCommand(action: string, payload: Record<string, unknown>): string | null {
     return this.send({ event: 'game_command', action, payload });
+  }
+
+  /**
+   * 高频、可丢的实时信号（瞄准角度、光标位置）：仍带幂等 commandId，但不占用 inFlightCommandId
+   * （不会让界面进入「命令在途」），连接未就绪时静默丢弃，服务端的回执与拒绝也都静默消化。
+   */
+  gameSignal(action: string, payload: Record<string, unknown>): boolean {
+    const commandId = createCommandId();
+    const ok = this.rawSend({ event: 'game_command', commandId, action, payload });
+    if (ok) this.signalIds.add(commandId);
+    return ok;
   }
 
   /**

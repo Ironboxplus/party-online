@@ -2,9 +2,29 @@
 // 四个分页「快速流程 / 身份图鉴 / 胜负与答疑 / 语音与聊天」，数据来自 lib/game-guides。
 // 手机端为底部抽屉，宽屏为右侧抽屉；只在首次打开时懒加载（含身份纹章美术），不进大厅首屏分包。
 import * as Dialog from '@radix-ui/react-dialog';
-import type { ClassicRoleId, PlayableGameId, RoleId } from '@online/shared';
+import { AVALON_ROLE_IDS, type AvalonRoleId, type ClassicRoleId, type PlayableGameId, type RoleId } from '@online/shared';
 import { motion } from 'motion/react';
-import { Activity, BookOpen, Brush, Ghost, Lightbulb, MapPin, MessageCircle, Mic, Moon, VenetianMask, X } from 'lucide-react';
+import {
+  Activity,
+  Bomb,
+  BookOpen,
+  Brush,
+  CircleDot,
+  Flag,
+  Ghost,
+  Lightbulb,
+  MapPin,
+  MessageCircle,
+  Mic,
+  Moon,
+  Pickaxe,
+  Rainbow,
+  Skull,
+  Snowflake,
+  VenetianMask,
+  X,
+  Zap,
+} from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import {
   GAME_GUIDES,
@@ -16,6 +36,7 @@ import {
   type GuideTipKind,
 } from '../lib/game-guides';
 import { cn } from '../lib/utils';
+import { AvalonRoleToken } from '../plugins/avalon/AvalonRoleToken';
 import { ClassicRoleToken } from '../plugins/classic-werewolf/ClassicRoleToken';
 import { RoleToken } from '../plugins/werewolf/RoleToken';
 
@@ -66,7 +87,7 @@ export function GameGuideSheet({ open, onOpenChange, gameId, initialTab = 'steps
                 type="button"
                 data-testid="game-guide-close"
                 aria-label="关闭教程"
-                className="relative grid size-9 shrink-0 place-items-center rounded-full text-ivory-200/70 ring-1 ring-ivory-200/15 hover:text-ivory-50"
+                className="relative grid size-11 shrink-0 place-items-center rounded-full text-ivory-200/70 ring-1 ring-ivory-200/15 hover:text-ivory-50"
               >
                 <X className="size-4" />
               </button>
@@ -85,7 +106,7 @@ export function GameGuideSheet({ open, onOpenChange, gameId, initialTab = 'steps
                 aria-controls="game-guide-panel"
                 onClick={() => setTab(t.id)}
                 className={cn(
-                  'relative h-9 min-w-0 truncate rounded-lg px-1 text-[13px] font-semibold transition',
+                  'relative h-11 min-w-0 truncate rounded-lg px-1 text-[13px] font-semibold transition',
                   tab === t.id ? 'text-base-950' : 'text-ivory-200/70 hover:text-ivory-50',
                 )}
               >
@@ -175,23 +196,43 @@ function RolesPanel({ guide }: { guide: GameGuideDef }) {
   );
 }
 
-const LOCAL_ROLE_ICON: Record<string, ReactNode> = {
-  civilian: <MapPin className="size-[18px]" />,
-  spy: <VenetianMask className="size-[18px]" />,
-  drawer: <Brush className="size-[18px]" />,
-  guesser: <Lightbulb className="size-[18px]" />,
+/** 没有专属纹章美术的游戏，按「游戏 → 本地标识」取图标；按游戏分组，避免不同游戏的同名标识互相覆盖。 */
+const LOCAL_ROLE_ICON: Partial<Record<PlayableGameId, Record<string, ReactNode>>> = {
+  spyfall: {
+    civilian: <MapPin className="size-[18px]" />,
+    spy: <VenetianMask className="size-[18px]" />,
+  },
+  'draw-guess': {
+    drawer: <Brush className="size-[18px]" />,
+    guesser: <Lightbulb className="size-[18px]" />,
+  },
+  'bubble-battle': {
+    normal: <CircleDot className="size-[18px]" />,
+    bomb: <Bomb className="size-[18px]" />,
+    rainbow: <Rainbow className="size-[18px]" />,
+    ice: <Snowflake className="size-[18px]" />,
+  },
+  'mega-minesweeper': {
+    reveal: <Pickaxe className="size-[18px]" />,
+    flag: <Flag className="size-[18px]" />,
+    chord: <Zap className="size-[18px]" />,
+    mine: <Skull className="size-[18px]" />,
+  },
 };
+
+const isAvalonRole = (id: string): id is AvalonRoleId => (AVALON_ROLE_IDS as readonly string[]).includes(id);
 
 function GuideRoleIcon({ gameId, role }: { gameId: PlayableGameId; role: GuideRole }) {
   if (gameId === 'one-night-werewolf') return <RoleToken role={role.id as RoleId} size={40} />;
   if (gameId === 'classic-werewolf') return <ClassicRoleToken role={role.id as ClassicRoleId} size={40} />;
+  if (gameId === 'avalon' && isAvalonRole(role.id)) return <AvalonRoleToken role={role.id} size={40} />;
   const color = TONE_COLOR[role.tone];
   return (
     <span
       className="grid size-10 shrink-0 place-items-center rounded-full bg-base-900"
       style={{ color, boxShadow: `inset 0 0 0 2px ${color}88, 0 0 0 1px rgba(0,0,0,0.4)` }}
     >
-      {LOCAL_ROLE_ICON[role.id]}
+      {LOCAL_ROLE_ICON[gameId]?.[role.id]}
     </span>
   );
 }

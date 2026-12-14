@@ -1,14 +1,41 @@
 // 移植自定稿原型 components/Marks.tsx。
 // 附着在圆形席位 / 封印边缘的小印记：麦克风状态、观测印记、初始身份章、锁票蜡封、出局印章、票数标尺。
 import { motion } from "motion/react";
-import { ArrowLeftRight, Lock, Skull, TriangleAlert, Trophy, Vote, X } from "lucide-react";
+import { ArrowLeftRight, ArrowRight, Lock, Skull, TriangleAlert, Trophy, Vote, X } from "lucide-react";
 import type { RoleId } from "@online/shared";
 import type { ReactNode } from "react";
 import { Tip } from "../../components/Tip";
 import { cn } from "../../lib/utils";
-import { RoleToken } from "./RoleToken";
+import { RoleNameTag, RoleToken, tagFontFor } from "./RoleToken";
 
-import { roleName, type SeatInfo, type Sticker } from "./view-model";
+import { captionText, roleName, type RoleCaption, type SeatInfo, type Sticker } from "./view-model";
+
+/**
+ * 席位 / 中央席下方常驻的中文名签：变动时「初始 → 现在」用金色箭头与金字突出，结算时未变写「（未变）」。
+ * 放在圆盘外（不压住边缘的麦克风 / 印记角标），字号按可用宽度在 9–11px 间收放。
+ */
+export function RoleCaptionTag({ caption, maxWidth, anchor }: { caption: RoleCaption; maxWidth: number; anchor?: string }) {
+  const font = tagFontFor(captionText(caption), maxWidth);
+  const icon = Math.round(font * 1.05);
+  return (
+    <RoleNameTag fontPx={font} changed={caption.kind === "changed"} anchor={anchor} style={{ maxWidth }}>
+      {caption.kind === "changed" ? (
+        <>
+          <span className="text-ivory-200/80">{roleName(caption.from)}</span>
+          <ArrowRight className="shrink-0 text-gold" style={{ width: icon, height: icon }} strokeWidth={3} />
+          <span className="text-gold">{caption.to ? roleName(caption.to) : "？"}</span>
+        </>
+      ) : caption.kind === "kept" ? (
+        <>
+          {roleName(caption.role)}
+          <span className="font-medium text-ivory-200/55">（未变）</span>
+        </>
+      ) : (
+        roleName(caption.role)
+      )}
+    </RoleNameTag>
+  );
+}
 
 /** 只有本人可见的观测印记：琥珀虚线圆环，表示"当时看到的"，不是席位现状。 */
 export function MemoryMark({ sticker, size = 30, className }: { sticker: Sticker; size?: number; className?: string }) {

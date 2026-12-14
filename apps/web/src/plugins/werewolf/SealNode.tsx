@@ -1,12 +1,13 @@
 // 移植自定稿原型 components/SealNode.tsx。
 // 中央席：星盘上的圆形石板凹槽，代表开局时未发给任何玩家的身份。未查验=哑光深空封印纹（刻度环 + 八芒星刻痕）；
-// 可查验时封印环呼吸发光；查验 / 结算时原地揭开光晕露出圆形身份纹章。下方标「中央席 N · 未发身份」。
+// 可查验时封印环呼吸发光；查验 / 结算时原地揭开光晕露出圆形身份纹章。下方标「中央席 N」与「未发身份」或揭开后的中文名签，
+// 点下方标签弹出「中央席是什么」的说明（标签按钮与封印按钮是兄弟节点，不嵌套）。
 import { motion } from "motion/react";
 import { useId } from "react";
 import type { CenterSeatId, RoleId } from "@online/shared";
-import { Tip } from "../../components/Tip";
-import { CENTER_HINT, CENTER_LABEL, CENTER_SUBTITLE, type Sticker } from "./view-model";
-import { InitialBadge, MemoryMark } from "./Marks";
+import { InfoPopover } from "../../components/InfoPopover";
+import { CENTER_HINT, CENTER_LABEL, CENTER_SUBTITLE, type RoleCaption, type Sticker } from "./view-model";
+import { InitialBadge, MemoryMark, RoleCaptionTag } from "./Marks";
 import { RoleToken } from "./RoleToken";
 import { RevealHalo, onRim, type NodeTarget } from "./SeatNode";
 
@@ -18,6 +19,8 @@ export interface SealNodeProps {
   selectedIndex?: number;
   sticker?: Sticker | null;
   initial?: { role: RoleId; changed: boolean } | null;
+  /** 揭开时代替「未发身份」副标题的中文名签。 */
+  caption?: RoleCaption | null;
   /** 圆盘直径（像素）。 */
   diameter: number;
   dim?: boolean;
@@ -79,12 +82,22 @@ export function SealNode(p: SealNodeProps) {
           </span>
         )}
       </div>
-      <Tip text={CENTER_HINT}>
-        <span data-anchor={`cap-${p.slot}`} className="flex cursor-help flex-col items-center gap-0.5 whitespace-nowrap leading-none">
+      {/* 中央席名是封印按钮的兄弟节点：点开看「中央席是什么」，不影响点封印本身 */}
+      <InfoPopover title={CENTER_LABEL[p.slot]} tag={CENTER_SUBTITLE} body={CENTER_HINT}>
+        <button
+          type="button"
+          data-anchor={`cap-${p.slot}`}
+          aria-label={`${CENTER_LABEL[p.slot]}：点击查看说明`}
+          className="flex flex-col items-center gap-0.5 whitespace-nowrap rounded-md leading-none"
+        >
           <span className="text-[11px] font-medium tracking-wider text-ivory-200/75">{CENTER_LABEL[p.slot]}</span>
-          <span className="text-[9px] tracking-wider text-ivory-200/45 md:text-[10px]">{CENTER_SUBTITLE}</span>
-        </span>
-      </Tip>
+          {p.caption ? (
+            <RoleCaptionTag caption={p.caption} maxWidth={Math.round(d * 1.25)} />
+          ) : (
+            <span className="text-[9px] tracking-wider text-ivory-200/45 md:text-[10px]">{CENTER_SUBTITLE}</span>
+          )}
+        </button>
+      </InfoPopover>
     </motion.div>
   );
 }

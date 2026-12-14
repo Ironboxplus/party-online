@@ -7,6 +7,7 @@ import { runWerewolfLiveKitE2e } from './specs/01-werewolf-livekit.mjs';
 import { runSpyfallAndDrawGuessE2e } from './specs/02-spyfall-and-draw-guess.mjs';
 import { runWebrtcDashboardE2e } from './specs/04-webrtc-dashboard.mjs';
 import { runWerewolfSuiteAndGuidesE2e } from './specs/05-werewolf-suite-and-guides.mjs';
+import { runBatch2GamesE2e } from './specs/06-batch2-games.mjs';
 
 const suites = [
   {
@@ -24,6 +25,10 @@ const suites = [
   {
     name: '05-werewolf-suite-and-guides (玩法教程 + 公屏禁言 + 5人一夜新角色 + 6人经典狼人杀亡灵禁言)',
     fn: runWerewolfSuiteAndGuidesE2e,
+  },
+  {
+    name: '06-batch2-games (火拼泡泡龙 + 大屏竞技扫雷 + 阿瓦隆 5人刺杀 + 点击说明浮层 + 390px)',
+    fn: runBatch2GamesE2e,
   },
 ];
 

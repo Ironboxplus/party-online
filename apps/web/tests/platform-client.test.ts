@@ -1,7 +1,7 @@
 import { platformServerEventSchema } from '@online/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadSession, saveSession } from '../src/net/credentials';
-import { RECONNECT_BACKOFF_MS, resolveWsUrl } from '../src/net/platform-client';
+import { PLUGIN_BACKLOG_CAP, RECONNECT_BACKOFF_MS, resolveWsUrl } from '../src/net/platform-client';
 import { presentServerError } from '../src/net/server-text';
 import { createTestClient, memoryStorage } from './fake-socket';
 import { OPEN_POLICY, P0, drawGuessSnapshot, room } from './fixtures';
@@ -107,6 +107,81 @@ describe('平台控制面客户端', () => {
     expect(client.getState().inFlightCommandId).toBe(id);
     sockets[0]!.receive({ event: 'command_ack', commandId: id, ok: true, deduplicated: false });
     expect(client.getState().inFlightCommandId).toBeNull();
+  });
+
+  it('gameSignal 不占用命令在途状态，回执与拒绝都静默消化；普通命令的结果通过 onCommandSettled 通知', () => {
+    const { client, sockets } = setup();
+    client.start();
+    expect(client.gameSignal('move_cursor', { row: 1, col: 2 })).toBe(false);
+    expect(client.getState().notice).toBeNull();
+    sockets[0]!.open();
+    const settled = vi.fn();
+    client.onCommandSettled(settled);
+
+    expect(client.gameSignal('move_cursor', { row: 1, col: 2 })).toBe(true);
+    const sig = sockets[0]!.last('game_command')!;
+    expect(sig).toMatchObject({ action: 'move_cursor', payload: { row: 1, col: 2 } });
+    expect(client.getState().inFlightCommandId).toBeNull();
+    sockets[0]!.receive({ event: 'command_error', commandId: sig.commandId, code: 'FORBIDDEN', messageZh: '当前阶段不能移动光标' });
+    expect(client.getState().notice).toBeNull();
+    expect(settled).not.toHaveBeenCalled();
+
+    const ok = client.gameCommand('fire_bubble', {});
+    sockets[0]!.receive({ event: 'command_ack', commandId: ok, ok: true, deduplicated: false });
+    const bad = client.gameCommand('fire_bubble', {});
+    sockets[0]!.receive({ event: 'command_error', commandId: bad, code: 'FORBIDDEN', messageZh: '冷却中' });
+    expect(settled.mock.calls).toEqual([
+      [ok, true],
+      [bad, false],
+    ]);
+    expect(client.getState().notice?.tone).toBe('error');
+  });
+
+  it('replaySinceSnapshot 补发最近一份快照之后的增量；新快照清空积压，旧版本快照不清空', () => {
+    const { client, sockets } = setup();
+    client.start();
+    sockets[0]!.open();
+    client.joinRoom('AB23', '甲');
+    const cmd = sockets[0]!.last('join_room')!;
+    sockets[0]!.receive({ event: 'room_joined', commandId: cmd.commandId, roomCode: 'AB23', playerId: P0, recoveryToken: TOKEN, snapshot: snapshotOf(1) });
+    const clear = (turnIndex: number) => ({ event: 'plugin_event', gameId: 'draw-guess', kind: 'canvas_clear', payload: { roundId: 'r1', turnIndex } });
+    const turns = (opts?: { replaySinceSnapshot: boolean }) => {
+      const seen: number[] = [];
+      client.onPluginEvent((e) => seen.push((e.payload as { turnIndex: number }).turnIndex), opts);
+      return seen;
+    };
+
+    sockets[0]!.receive(clear(1));
+    sockets[0]!.receive(clear(2));
+    expect(turns({ replaySinceSnapshot: true })).toEqual([1, 2]);
+    expect(turns()).toEqual([]);
+
+    sockets[0]!.receive({ event: 'room_snapshot', snapshot: snapshotOf(2) });
+    sockets[0]!.receive(clear(3));
+    expect(turns({ replaySinceSnapshot: true })).toEqual([3]);
+
+    sockets[0]!.receive({ event: 'room_snapshot', snapshot: snapshotOf(1) });
+    expect(turns({ replaySinceSnapshot: true })).toEqual([3]);
+  });
+
+  it('积压超过上限后不再补发（只能等下一份快照重新同步），下一份快照后恢复', () => {
+    const { client, sockets } = setup();
+    client.start();
+    sockets[0]!.open();
+    client.joinRoom('AB23', '甲');
+    const cmd = sockets[0]!.last('join_room')!;
+    sockets[0]!.receive({ event: 'room_joined', commandId: cmd.commandId, roomCode: 'AB23', playerId: P0, recoveryToken: TOKEN, snapshot: snapshotOf(1) });
+    const ev = { event: 'plugin_event', gameId: 'draw-guess', kind: 'canvas_clear', payload: { roundId: 'r1', turnIndex: 0 } };
+    for (let i = 0; i <= PLUGIN_BACKLOG_CAP; i++) sockets[0]!.receive(ev);
+    const replayed = vi.fn();
+    client.onPluginEvent(replayed, { replaySinceSnapshot: true });
+    expect(replayed).not.toHaveBeenCalled();
+
+    sockets[0]!.receive({ event: 'room_snapshot', snapshot: snapshotOf(2) });
+    sockets[0]!.receive(ev);
+    const after = vi.fn();
+    client.onPluginEvent(after, { replaySinceSnapshot: true });
+    expect(after).toHaveBeenCalledTimes(1);
   });
 
   it('默认同源 /ws，https 页面使用 wss', () => {

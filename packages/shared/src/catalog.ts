@@ -4,8 +4,11 @@
  * 严格平台边界：本文件不得包含任何具体游戏（如狼人杀/间谍/画猜）的私有运行时状态。
  */
 
+import { AVALON_META } from './avalon.js';
+import { BUBBLE_BATTLE_META } from './bubble-battle.js';
 import { CLASSIC_WEREWOLF_META } from './classic-werewolf.js';
 import { DRAW_GUESS_META } from './draw-guess.js';
+import { MEGA_MINESWEEPER_META } from './mega-minesweeper.js';
 import type {
   GameCatalogStatus,
   GameIntegrationMode,
@@ -19,6 +22,9 @@ import { SPYFALL_META } from './spyfall.js';
 export const PLAYABLE_GAME_IDS = [
   'one-night-werewolf',
   'classic-werewolf',
+  'avalon',
+  'bubble-battle',
+  'mega-minesweeper',
   'spyfall',
   'draw-guess',
 ] as const;
@@ -105,6 +111,9 @@ export const PLANNED_GAME_CATALOG: readonly GameCatalogEntry[] = [
 export const GAME_CATALOG: readonly GameCatalogEntry[] = [
   ONE_NIGHT_WEREWOLF_META,
   CLASSIC_WEREWOLF_META,
+  AVALON_META,
+  BUBBLE_BATTLE_META,
+  MEGA_MINESWEEPER_META,
   SPYFALL_META,
   DRAW_GUESS_META,
   ...PLANNED_GAME_CATALOG,

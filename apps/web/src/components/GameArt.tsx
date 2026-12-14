@@ -1,5 +1,6 @@
 // 复制自定稿原型 components/GameArt.tsx。大厅游戏入口的主视觉：每款游戏一枚圆形纹章 + 各自的环形底纹，全部矢量绘制。
 import { useId, type ReactNode } from "react";
+import { AvalonRoleToken } from "../plugins/avalon/AvalonRoleToken";
 import { ClassicRoleToken } from "../plugins/classic-werewolf/ClassicRoleToken";
 import { RoleToken } from "../plugins/werewolf/RoleToken";
 
@@ -174,6 +175,169 @@ export function DrawArt() {
           <circle cx={36} cy={66} r={4.5} fill="#e8604c" />
         </svg>
       </div>
+    </div>
+  );
+}
+
+/** 阿瓦隆：圆桌星环（十个席位刻度）+ 远处城堡剪影 + 梅林 / 派西维尔 / 刺客三枚圆形纹章。 */
+export function AvalonArt() {
+  const id = useId().replace(/:/g, "");
+  return (
+    <div className="relative size-full overflow-hidden" style={{ background: "radial-gradient(circle at 50% 50%, #233a66 0%, #142443 48%, #0a1226 100%)" }}>
+      <svg viewBox="0 0 320 200" preserveAspectRatio="xMidYMid slice" className="absolute inset-0 size-full" aria-hidden>
+        <defs>
+          <radialGradient id={`g${id}`} cx="0.5" cy="0.5" r="0.5">
+            <stop offset="0" stopColor="#f2d58f" stopOpacity={0.35} />
+            <stop offset="1" stopColor="#f2d58f" stopOpacity={0} />
+          </radialGradient>
+        </defs>
+        {Array.from({ length: 40 }, (_, i) => (
+          <circle key={i} cx={rand(i, 11) * 320} cy={rand(i, 12) * 120} r={0.4 + rand(i, 13) * 0.9} fill="#e6ecff" opacity={0.18 + rand(i, 14) * 0.45} />
+        ))}
+        <path
+          d="M0 200 V170 H24 V150 H28 V146 H32 V150 H36 V146 H40 V150 H44 V172 H120 V138 L130 120 L140 138 V176 H180 V132 L190 112 L200 132 V176 H276 V150 H280 V146 H284 V150 H288 V146 H292 V150 H296 V170 H320 V200 Z"
+          fill="#070c19"
+          opacity={0.9}
+        />
+        <circle cx={160} cy={104} r={70} fill={`url(#g${id})`} />
+        {[40, 64, 88].map((r, i) => (
+          <path key={r} d={ringPath(160, 104, r)} fill="none" stroke="#b8c8f0" strokeOpacity={0.32 - i * 0.07} strokeWidth={i === 1 ? 1.2 : 0.8} strokeDasharray={i === 2 ? "1 5" : undefined} />
+        ))}
+        {Array.from({ length: 10 }, (_, i) => {
+          const a = ((i * 36 - 90) * Math.PI) / 180;
+          return <circle key={i} cx={160 + 64 * Math.cos(a)} cy={104 + 64 * Math.sin(a)} r={i === 0 ? 4.2 : 3} fill={i === 0 ? "#d0ad66" : i % 3 === 1 ? "#c4553a" : "#5b7fc0"} stroke="#0a1226" strokeWidth={1.2} />;
+        })}
+        {[0, 1, 2, 3, 4].map((q) => (
+          <circle key={q} cx={124 + q * 18} cy={186} r={5} fill={q < 2 ? "#5b7fc0" : q === 2 ? "#c4553a" : "none"} stroke="#d0ad66" strokeOpacity={0.7} strokeWidth={1} />
+        ))}
+      </svg>
+      <div className="absolute left-1/2 top-[50%] -translate-x-1/2 -translate-y-1/2 drop-shadow-[0_10px_18px_rgba(0,0,0,0.55)]">
+        <AvalonRoleToken role="MERLIN" size={74} className="md:size-[86px]" />
+      </div>
+      <div className="absolute left-[calc(50%-74px)] top-[60%] -translate-x-1/2 -translate-y-1/2 md:left-[calc(50%-92px)]">
+        <AvalonRoleToken role="PERCIVAL" size={40} className="md:size-[46px]" />
+      </div>
+      <div className="absolute left-[calc(50%+74px)] top-[60%] -translate-x-1/2 -translate-y-1/2 md:left-[calc(50%+92px)]">
+        <AvalonRoleToken role="ASSASSIN" size={40} className="md:size-[46px]" />
+      </div>
+    </div>
+  );
+}
+
+/** 火拼泡泡龙：顶部蜂窝泡泡阵 + 反弹瞄准虚线 + 发射口，中央一颗彩虹泡泡纹章。 */
+export function BubbleBattleArt() {
+  const id = useId().replace(/:/g, "");
+  const palette = ["#EF4444", "#F59E0B", "#10B981", "#3B82F6", "#8B5CF6", "#EC4899"];
+  const r = 13;
+  const cells: { x: number; y: number; c: string }[] = [];
+  for (let row = 0; row < 3; row++) {
+    const n = row % 2 === 0 ? 12 : 11;
+    for (let col = 0; col < n; col++) {
+      if (row === 2 && (col < 2 || col > 8)) continue;
+      cells.push({ x: 18 + col * 26 + (row % 2) * 13, y: 14 + row * 22.5, c: palette[Math.floor(rand(row * 12 + col, 21) * palette.length)]! });
+    }
+  }
+  return (
+    <div className="relative size-full overflow-hidden" style={{ background: "radial-gradient(circle at 50% 60%, #31265e 0%, #1c1738 50%, #0d0b1d 100%)" }}>
+      <svg viewBox="0 0 320 200" preserveAspectRatio="xMidYMid slice" className="absolute inset-0 size-full" aria-hidden>
+        <defs>
+          {palette.map((c, i) => (
+            <radialGradient key={c} id={`p${id}${i}`} cx="0.35" cy="0.3" r="0.75">
+              <stop offset="0" stopColor="#ffffff" stopOpacity={0.95} />
+              <stop offset="0.25" stopColor={c} />
+              <stop offset="1" stopColor={c} stopOpacity={0.75} />
+            </radialGradient>
+          ))}
+        </defs>
+        {cells.map((b, i) => (
+          <circle key={i} cx={b.x} cy={b.y} r={r - 1} fill={`url(#p${id}${palette.indexOf(b.c)})`} opacity={0.92} />
+        ))}
+        <path d="M 160 192 L 70 120 L 120 70" fill="none" stroke="#f3ede2" strokeOpacity={0.55} strokeWidth={2} strokeDasharray="2 7" strokeLinecap="round" />
+        <circle cx={70} cy={120} r={4} fill="#f3ede2" opacity={0.5} />
+        <path d="M 130 200 A 30 30 0 0 1 190 200" fill="#0b0a17" stroke="#d0ad66" strokeOpacity={0.7} strokeWidth={1.5} />
+        {Array.from({ length: 14 }, (_, i) => (
+          <circle key={`s${i}`} cx={30 + rand(i, 22) * 260} cy={95 + rand(i, 23) * 80} r={0.5 + rand(i, 24) * 1.2} fill="#fdf4ff" opacity={0.2 + rand(i, 25) * 0.4} />
+        ))}
+      </svg>
+      <div className="absolute left-1/2 top-[60%] size-[74px] -translate-x-1/2 -translate-y-1/2 md:size-[86px]">
+        <svg viewBox="0 0 100 100" className="size-full drop-shadow-[0_10px_18px_rgba(0,0,0,0.55)]" aria-hidden>
+          <defs>
+            <linearGradient id={`r${id}`} x1="0" y1="0" x2="1" y2="1">
+              {palette.map((c, i) => (
+                <stop key={c} offset={i / (palette.length - 1)} stopColor={c} />
+              ))}
+            </linearGradient>
+            <radialGradient id={`h${id}`} cx="0.35" cy="0.3" r="0.6">
+              <stop offset="0" stopColor="#ffffff" stopOpacity={0.9} />
+              <stop offset="1" stopColor="#ffffff" stopOpacity={0} />
+            </radialGradient>
+          </defs>
+          <circle cx={50} cy={50} r={46} fill={`url(#r${id})`} stroke="#f3ede2" strokeWidth={3} />
+          <circle cx={50} cy={50} r={46} fill={`url(#h${id})`} />
+          <path d="M 50 30 L 55 45 L 70 50 L 55 55 L 50 70 L 45 55 L 30 50 L 45 45 Z" fill="#fffdf5" opacity={0.9} />
+        </svg>
+      </div>
+    </div>
+  );
+}
+
+/** 大屏多人竞技扫雷：石墨雷区（多色占领格 + 数字 + 金边旗帜）+ 中央地雷与旗帜纹章。 */
+export function MegaMinesweeperArt() {
+  const owners = ["#e2a73e", "#3fb4cc", "#cf7fb4", "#7fcf7a"];
+  const numberColors = ["#60a5fa", "#34d399", "#f87171", "#a78bfa"];
+  const size = 20;
+  const tiles: ReactNode[] = [];
+  for (let row = 0; row < 10; row++) {
+    for (let col = 0; col < 16; col++) {
+      const x = col * size;
+      const y = row * size;
+      const k = rand(row * 16 + col, 31);
+      const near = Math.hypot(col - 7.5, row - 5) < 4.2;
+      if (near || k < 0.42) {
+        const owner = owners[Math.floor(rand(row * 16 + col, 32) * owners.length)]!;
+        tiles.push(
+          <g key={`${row}-${col}`}>
+            <rect x={x} y={y} width={size} height={size} fill="#161b22" />
+            <rect x={x} y={y} width={size} height={size} fill={owner} opacity={0.2} />
+            {k > 0.7 && (
+              <text x={x + size / 2} y={y + size / 2 + 4.5} textAnchor="middle" fontSize={13} fontWeight={800} fill={numberColors[Math.floor(k * 10) % numberColors.length]}>
+                {1 + (Math.floor(k * 100) % 3)}
+              </text>
+            )}
+          </g>,
+        );
+      } else {
+        tiles.push(<rect key={`${row}-${col}`} x={x + 1} y={y + 1} width={size - 2} height={size - 2} rx={3} fill="#353b45" stroke="#454c57" strokeWidth={0.8} />);
+        if (k > 0.9) {
+          tiles.push(
+            <g key={`f${row}-${col}`}>
+              <path d={`M ${x + 7} ${y + 4} V ${y + 16}`} stroke="#efe6d2" strokeWidth={1.4} />
+              <path d={`M ${x + 7.5} ${y + 4} L ${x + 16} ${y + 7.5} L ${x + 7.5} ${y + 11} Z`} fill={owners[Math.floor(k * 37) % owners.length]} stroke="#d0ad66" strokeWidth={1} />
+            </g>,
+          );
+        }
+      }
+    }
+  }
+  return (
+    <div className="relative size-full overflow-hidden" style={{ background: "radial-gradient(circle at 50% 50%, #1b222c 0%, #10151c 55%, #07090d 100%)" }}>
+      <svg viewBox="0 0 320 200" preserveAspectRatio="xMidYMid slice" className="absolute inset-0 size-full" aria-hidden>
+        {tiles}
+        <rect x={0} y={0} width={320} height={200} fill="none" stroke="#d0ad66" strokeOpacity={0.35} strokeWidth={2} />
+        <circle cx={250} cy={46} r={26} fill="none" stroke="#ff5a3c" strokeOpacity={0.5} strokeWidth={2} />
+        <circle cx={250} cy={46} r={40} fill="none" stroke="#ffb347" strokeOpacity={0.25} strokeWidth={1.5} />
+      </svg>
+      <Crest className="top-[52%]" ring="#d0ad66">
+        <svg viewBox="0 0 64 64" className="size-full" aria-hidden>
+          {[0, 45, 90, 135, 180, 225, 270, 315].map((a) => (
+            <line key={a} x1={30} y1={34} x2={30 + 17 * Math.cos((a * Math.PI) / 180)} y2={34 + 17 * Math.sin((a * Math.PI) / 180)} stroke="#1b1e24" strokeWidth={3.4} strokeLinecap="round" />
+          ))}
+          <circle cx={30} cy={34} r={11} fill="#262a33" />
+          <circle cx={26} cy={30} r={3} fill="#f6f4ef" opacity={0.8} />
+          <path d="M 44 8 V 26" stroke="#262a33" strokeWidth={2.4} strokeLinecap="round" />
+          <path d="M 45 8 L 57 13 L 45 18 Z" fill="#c4553a" stroke="#b8903f" strokeWidth={1.4} strokeLinejoin="round" />
+        </svg>
+      </Crest>
     </div>
   );
 }

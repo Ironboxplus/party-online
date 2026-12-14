@@ -1,15 +1,15 @@
-// 移植自定稿原型 components/BottomBar.tsx：左侧本人私密记忆胶囊 + 中间「当前阶段唯一动作」。
-import * as Tooltip from '@radix-ui/react-tooltip';
-import { isCenterSeatId, NIGHT_PHASE_TO_ROLE, type NightActionPayload, type NightPhaseId, type PlayerSeatId, type RoleId, type SeatId } from '@online/shared';
+// 移植自定稿原型 components/BottomBar.tsx：底栏「当前阶段唯一动作」。
+// 本人私密记忆已移到舞台上方的身份焦点条（IdentityFocus.tsx），底栏只留动作，避免两处重复显示。
+import { NIGHT_PHASE_TO_ROLE, type NightActionPayload, type NightPhaseId, type PlayerSeatId, type RoleId, type SeatId } from '@online/shared';
 import { AnimatePresence, motion } from 'motion/react';
-import { ArrowLeftRight, ArrowRight, Check, Eye, EyeOff, Lock, Play, SkipForward, SlidersHorizontal, TriangleAlert, Vote, X } from 'lucide-react';
+import { ArrowRight, Check, EyeOff, Lock, Play, SkipForward, SlidersHorizontal, Vote, X } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { cn } from '../../lib/utils';
 import { WaxSeal } from './Marks';
 import { RoleToken } from './RoleToken';
-import { CENTER_LABEL, roleName, stagePhaseName, type Interaction, type MemoryChip, type SeatInfo, type StagePhase } from './view-model';
+import { roleName, stagePhaseName, type Interaction, type SeatInfo, type StagePhase } from './view-model';
 
-// ------------------------------------------------------------------ 记忆胶囊
+// ------------------------------------------------------------------ 身份色小圆点
 
 function Dot({ seat }: { seat: SeatInfo | undefined }) {
   if (!seat) return null;
@@ -17,129 +17,6 @@ function Dot({ seat }: { seat: SeatInfo | undefined }) {
     <span className="grid size-[18px] shrink-0 place-items-center rounded-full text-[10px] font-bold text-base-950" style={{ background: seat.color }}>
       {seat.initial}
     </span>
-  );
-}
-
-function SlotTag({ s, seats }: { s: SeatId; seats: readonly SeatInfo[] }) {
-  return isCenterSeatId(s) ? (
-    <span className="shrink-0 text-[11px] font-semibold text-ivory-200/80">{CENTER_LABEL[s]}</span>
-  ) : (
-    <Dot seat={seats.find((x) => x.seatId === s)} />
-  );
-}
-
-function ChipShell({ tip, warn, children, testId, dataRole }: { tip: string; warn?: boolean; children: ReactNode; testId?: string; dataRole?: string }) {
-  return (
-    <Tooltip.Root delayDuration={120}>
-      <Tooltip.Trigger asChild>
-        <motion.span
-          layout
-          data-testid={testId}
-          data-role={dataRole}
-          initial={{ scale: 0.6, opacity: 0 }}
-          animate={{ scale: 1, opacity: 1 }}
-          className="flex h-[30px] shrink-0 items-center gap-1 rounded-full border border-dashed border-[#e2a73e]/70 bg-base-950/60 pl-1 pr-2"
-        >
-          {children}
-          {warn && <TriangleAlert className="size-3 shrink-0 text-warn" />}
-        </motion.span>
-      </Tooltip.Trigger>
-      <Tooltip.Portal>
-        <Tooltip.Content sideOffset={6} className="z-50 max-w-[260px] rounded-md bg-base-900 px-2 py-1 text-xs text-ivory-100 shadow-[var(--shadow-float)] ring-1 ring-ivory-200/15">
-          {tip}
-          <Tooltip.Arrow className="fill-base-900" />
-        </Tooltip.Content>
-      </Tooltip.Portal>
-    </Tooltip.Root>
-  );
-}
-
-function Chip({ chip, seats }: { chip: MemoryChip; seats: readonly SeatInfo[] }) {
-  const seatOf = (s: SeatId) => seats.find((x) => x.seatId === s);
-  switch (chip.kind) {
-    case 'allies':
-      return (
-        <ChipShell tip={chip.tip}>
-          <RoleToken role={chip.role} size={22} />
-          {chip.allies.map((pid) => (
-            <Dot key={pid} seat={seats.find((s) => s.playerId === pid)} />
-          ))}
-          {chip.allies.length === 0 && <span className="text-[11px] text-ivory-200/70">无同伴</span>}
-        </ChipShell>
-      );
-    case 'drunk':
-      return (
-        <ChipShell tip={chip.tip} warn>
-          <RoleToken role="DRUNK" size={22} />
-          <ArrowLeftRight className="size-3 shrink-0 text-ivory-200/50" />
-          <SlotTag s={chip.center} seats={seats} />
-        </ChipShell>
-      );
-    case 'seen':
-      return (
-        <ChipShell tip={chip.tip} warn={chip.mayChange}>
-          <Eye className="size-3.5 shrink-0 text-[#e2a73e]" />
-          {chip.seats.map((s, i) => (
-            <span key={s} className="flex items-center gap-0.5">
-              <SlotTag s={s} seats={seats} />
-              {chip.roles[i] && <RoleToken role={chip.roles[i]} size={22} />}
-            </span>
-          ))}
-        </ChipShell>
-      );
-    case 'robbed':
-      return (
-        <ChipShell tip={chip.tip} warn={chip.mayChange}>
-          <ArrowLeftRight className="size-3.5 shrink-0 text-[#e2a73e]" />
-          {chip.from && <Dot seat={seatOf(chip.from)} />}
-          <ArrowRight className="size-3 shrink-0 text-ivory-200/50" />
-          <RoleToken role={chip.got} size={22} />
-        </ChipShell>
-      );
-    case 'troubled':
-      return (
-        <ChipShell tip={chip.tip}>
-          <ArrowLeftRight className="size-3.5 shrink-0 text-[#e2a73e]" />
-          <Dot seat={seatOf(chip.a)} />
-          <ArrowLeftRight className="size-3 shrink-0 text-ivory-200/50" />
-          <Dot seat={seatOf(chip.b)} />
-        </ChipShell>
-      );
-    case 'skipped':
-      return (
-        <ChipShell tip={chip.tip}>
-          <SkipForward className="size-3.5 shrink-0 text-ivory-200/60" />
-          <span className="text-[11px] text-ivory-200/70">跳过</span>
-        </ChipShell>
-      );
-  }
-}
-
-export function MemoryStrip({
-  myInitialRole,
-  covered,
-  chips,
-  seats,
-  showChips,
-}: {
-  myInitialRole: RoleId | null;
-  covered: boolean;
-  chips: readonly MemoryChip[];
-  seats: readonly SeatInfo[];
-  showChips: boolean;
-}) {
-  if (!myInitialRole && chips.length === 0) return null;
-  return (
-    <div className="flex min-w-0 flex-wrap items-center gap-1.5" aria-label="我的夜晚记忆">
-      <EyeOff className="size-3.5 shrink-0 text-ivory-200/40" aria-label="仅自己可见" />
-      {myInitialRole && (
-        <ChipShell tip={`初始身份：${roleName(myInitialRole)}`} testId="my-initial-role" dataRole={myInitialRole}>
-          {covered ? <EyeOff className="m-[3px] size-4 text-ivory-200/60" /> : <RoleToken role={myInitialRole} size={22} />}
-          <span className="text-[11px] text-ivory-200/70">{covered ? '已遮住' : `初始 · ${roleName(myInitialRole)}`}</span>
-        </ChipShell>
-      )}
-      {showChips && chips.map((c) => <Chip key={c.key} chip={c} seats={seats} />)}
-    </div>
   );
 }
 
@@ -240,6 +117,9 @@ export function ActionCenter(p: ActionCenterProps) {
       <div className="flex min-w-0 items-center gap-1.5">
         <Pill tone="act">
           {role && <RoleToken role={role} size={32} />}
+          {role && (
+            <span className="shrink-0 rounded-full bg-gold/15 px-1.5 py-0.5 text-[11px] font-bold leading-none text-gold ring-1 ring-gold/45">{roleName(role)}</span>
+          )}
           <span className="truncate">{p.interaction.promptZh}</span>
           {p.interaction.need > 1 && (
             <span className="tabular shrink-0 font-mono text-[12px] text-gold">
@@ -342,10 +222,18 @@ export function ActionCenter(p: ActionCenterProps) {
   } else if (p.stage === 'result' && p.myFinal) {
     content = (
       <Pill tone="done">
-        <span className="text-[12px] text-ivory-200/60">我的身份</span>
-        <RoleToken role={p.myFinal.initial} size={26} />
-        <ArrowRight className="size-3.5 text-ivory-200/50" />
-        <RoleToken role={p.myFinal.final} size={26} />
+        <span className="hidden shrink-0 text-[12px] text-ivory-200/60 sm:inline">我的身份</span>
+        <RoleToken role={p.myFinal.initial} size={24} />
+        <span className="shrink-0">{roleName(p.myFinal.initial)}</span>
+        {p.myFinal.initial === p.myFinal.final ? (
+          <span className="shrink-0 text-[12px] text-ivory-200/60">（未变）</span>
+        ) : (
+          <>
+            <ArrowRight className="size-4 shrink-0 text-gold" strokeWidth={3} />
+            <RoleToken role={p.myFinal.final} size={24} />
+            <span className="truncate text-gold">{roleName(p.myFinal.final)}</span>
+          </>
+        )}
       </Pill>
     );
   }

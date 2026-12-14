@@ -7,6 +7,8 @@ import type { LiveKitVoice } from '../voice/useLiveKitVoice';
 export interface GameStageProps<TSnapshot> {
   readonly snapshot: TSnapshot;
   readonly room: PublicRoomMeta;
+  /** 本人 playerId（取自会话）。身份属于连接会话，不依赖各游戏快照是否携带 myPlayerId（阿瓦隆快照就不带）。 */
+  readonly myPlayerId: string;
   readonly client: PlatformClient;
   readonly voice: LiveKitVoice;
   readonly clockOffsetMs: number;

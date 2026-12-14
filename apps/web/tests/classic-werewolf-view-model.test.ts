@@ -4,6 +4,7 @@ import { countDeck, expandDeck, sameDeck } from '../src/lib/deck';
 import {
   CLASSIC_PHASE_NAME,
   classicActionFor,
+  classicFocusView,
   isClassicWerewolfSnapshot,
   isGhost,
   layoutClassicSeats,
@@ -185,6 +186,62 @@ describe('狼队私聊与私密信息', () => {
       canPoison: true,
     });
     expect(witchPanel({ witchInfo: { ...info, actedTonight: true } })).toMatchObject({ canSave: false, canPoison: false });
+  });
+});
+
+describe('我的身份焦点条', () => {
+  it('未参与本局为 null', () => {
+    expect(classicFocusView(night({ myRole: null }))).toBeNull();
+  });
+
+  it('狼人：写明狼同伴的座位与昵称，出局的同伴单独标出', () => {
+    const s = night({ myRole: 'WEREWOLF', wolfAllyIds: [pid(1), pid(4)], players: classicPlayers(6, [4]) });
+    const v = classicFocusView(s)!;
+    expect(v).toMatchObject({ role: 'WEREWOLF', roleName: '狼人', camp: 'WEREWOLF', campZh: '狼人阵营', alive: true, statusZh: '存活' });
+    expect(v.summary).toBe('狼同伴：2号「乙」、5号「戊」（已出局）');
+    expect(v.facts.map((f) => f.label)).toEqual(['狼友·2号', '狼友·5号']);
+    expect(classicFocusView(night({ myRole: 'WEREWOLF' }))!.summary).toBe('你是唯一的狼人');
+  });
+
+  it('预言家：每次查验一条徽标「N号·狼人 / 好人」', () => {
+    const s = night({
+      myRole: 'SEER',
+      seerChecks: [
+        { nightNumber: 1, targetPlayerId: pid(1), targetNickname: '乙', camp: 'GOOD', summaryZh: '好人' },
+        { nightNumber: 2, targetPlayerId: pid(2), targetNickname: '丙', camp: 'WEREWOLF', summaryZh: '狼人' },
+      ],
+    });
+    const v = classicFocusView(s)!;
+    expect(v.campZh).toBe('好人阵营 · 神职');
+    expect(v.facts.map((f) => [f.label, f.title, f.tone])).toEqual([
+      ['2号·好人', '第 1 夜查验', 'good'],
+      ['3号·狼人', '第 2 夜查验', 'wolf'],
+    ]);
+    expect(v.summary).toBe('查验结果：2号好人、3号狼人');
+  });
+
+  it('女巫：解药 / 毒药各自「可用 / 已用」', () => {
+    const info = { hasAntidote: true, hasPoison: false, tonightWolfTargetId: null, tonightWolfTargetNickname: null, actedTonight: false };
+    const v = classicFocusView(night({ myRole: 'WITCH', witchInfo: info }))!;
+    expect(v.summary).toBe('解药可用 · 毒药已用');
+    expect(v.facts.map((f) => [f.label, f.tone])).toEqual([
+      ['解药可用', 'speak'],
+      ['毒药已用', 'off'],
+    ]);
+  });
+
+  it('守卫：写明昨夜守护的座位，提醒今晚不可连守', () => {
+    const v = classicFocusView(night({ myRole: 'GUARD', guardLastProtectedId: pid(3) }))!;
+    expect(v.summary).toBe('昨夜守护：4号「丁」（今晚不可连守）');
+    expect(v.facts).toEqual([expect.objectContaining({ kind: 'guard', label: '昨夜守护·4号' })]);
+    expect(classicFocusView(night({ myRole: 'GUARD' }))!.facts).toEqual([]);
+  });
+
+  it('警长与出局：警长 1.5 票徽标排在最前；出局后状态为亡灵观战', () => {
+    const s = classicSnapshot({ phase: 'DAY_DISCUSS', roundId: 'r1', dayNumber: 2, myRole: 'VILLAGER', myAlive: false, sheriffPlayerId: P0 });
+    const v = classicFocusView(s)!;
+    expect(v).toMatchObject({ campZh: '好人阵营 · 平民', alive: false, statusZh: '已出局 · 亡灵观战', summary: '没有技能，白天靠发言与投票找出狼人' });
+    expect(v.facts[0]).toMatchObject({ kind: 'sheriff', label: '警长·1.5票', tone: 'gold' });
   });
 });
 

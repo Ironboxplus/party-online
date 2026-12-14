@@ -2,16 +2,25 @@ import type { KnowledgeRecord, NightPhaseId, ResolutionResult, RoleId, SeatId } 
 import { describe, expect, it } from 'vitest';
 import {
   alliesFrom,
+  captionText,
   CENTER_LABEL,
   chipsFrom,
+  circled,
   configPlayerCount,
   cueForRecord,
+  focusCaption,
+  identityFocusOf,
   interactionFor,
+  laterSwapPhases,
   layoutSeats,
   mayHaveChanged,
   namedPlayersIn,
   railPhases,
+  resolutionSteps,
+  revealCaption,
   revealFrom,
+  revealOverview,
+  seatMayChange,
   stagePhaseName,
   stagePhaseOf,
   stickersFrom,
@@ -252,7 +261,15 @@ describe('夜晚记忆', () => {
     expect(stickers.SEAT_0).toMatchObject({ icon: 'swap', mayChange: false });
     expect(stickers.SEAT_0?.role).toBeUndefined();
     expect(stickers.CENTER_1).toMatchObject({ role: 'DRUNK', icon: 'swap' });
-    expect(chipsFrom([k], drunkCtx)[0]).toEqual({ key: k.id, kind: 'drunk', center: 'CENTER_1', tip: '与中央席 2盲换了身份，新身份未知' });
+    expect(chipsFrom([k], drunkCtx)[0]).toEqual({
+      key: k.id,
+      kind: 'drunk',
+      center: 'CENTER_1',
+      label: '盲换·中央席 2',
+      title: '酒鬼盲换',
+      tip: '与中央席 2盲换了身份，新身份未知',
+      hint: '你按换来的新身份结算，但看不到它是什么；中央席 2现在放着你换出的酒鬼。',
+    });
     expect(cueForRecord(k, 'SEAT_0').flight).toEqual({ a: 'SEAT_0', b: 'CENTER_1' });
   });
 
@@ -262,6 +279,140 @@ describe('夜晚记忆', () => {
     expect(stickersFrom([k], insCtx).SEAT_0).toMatchObject({ role: 'ROBBER', mayChange: false, tip: '天亮前查看：你已变成强盗' });
     expect(chipsFrom([k], insCtx)[0]).toMatchObject({ kind: 'seen', mayChange: false, tip: '天亮前查看：你现在是强盗' });
     expect(cueForRecord(k, 'SEAT_0').flash).toEqual({ seats: ['SEAT_0'], roles: ['ROBBER'] });
+  });
+});
+
+describe('换位时机：之后还有谁会换', () => {
+  const seerPeek = record('SEER_CENTER_PEEK', { phaseId: 'PHASE_SEER' });
+
+  it('按公开日程列出之后的换位回合（强盗 / 捣蛋鬼 / 酒鬼）', () => {
+    expect(laterSwapPhases(seerPeek, FULL_SCHEDULE)).toEqual(['PHASE_ROBBER', 'PHASE_TROUBLEMAKER', 'PHASE_DRUNK']);
+    expect(laterSwapPhases(record('INSOMNIAC_PEEK', { phaseId: 'PHASE_INSOMNIAC' }), FULL_SCHEDULE)).toEqual([]);
+  });
+
+  it('中央席只会被之后的酒鬼换走；玩家席之后有任一换位即可能变', () => {
+    expect(seatMayChange('CENTER_0', seerPeek, SCHEDULE)).toBe(false);
+    expect(seatMayChange('CENTER_0', seerPeek, FULL_SCHEDULE)).toBe(true);
+    expect(seatMayChange('SEAT_1', seerPeek, SCHEDULE)).toBe(true);
+  });
+
+  it('之后只有酒鬼时，强盗自己的席位不会再变（酒鬼只换他自己）', () => {
+    const snap = werewolfSnapshot({ myInitialRole: 'ROBBER' });
+    const ctx: MemoryContext = {
+      seats: layoutSeats(snap, ROOM),
+      schedule: ['PHASE_WEREWOLVES', 'PHASE_ROBBER', 'PHASE_DRUNK'],
+      mySeat: 'SEAT_0',
+      myInitialRole: 'ROBBER',
+      wolfAllyPlayerIds: [],
+    };
+    const k = record('ROBBER_SWAP', { phaseId: 'PHASE_ROBBER', observedCards: [{ seatId: 'SEAT_0', roleId: 'SEER' }], swappedSeats: ['SEAT_0', 'SEAT_2'] });
+    expect(chipsFrom([k], ctx)[0]).toMatchObject({ kind: 'robbed', mayChange: false, tip: '从丙窃得预言家' });
+    expect(stickersFrom([k], ctx).SEAT_0).toMatchObject({ role: 'SEER', mayChange: false });
+    expect(identityFocusOf('ROBBER', [k], ctx).note).toBeNull();
+  });
+});
+
+describe('夜晚见闻徽标短词', () => {
+  const snap = werewolfSnapshot({ myInitialRole: 'SEER' });
+  const ctx: MemoryContext = { seats: layoutSeats(snap, ROOM), schedule: SCHEDULE, mySeat: 'SEAT_0', myInitialRole: 'SEER', wolfAllyPlayerIds: [P2] };
+
+  it('查验 / 孤狼偷看 / 中央席 / 强盗 / 捣蛋鬼 / 狼同伴 / 跳过都有中文短词与说明标题', () => {
+    const chips = chipsFrom(
+      [
+        record('SEER_PLAYER_PEEK', { id: 'a', observedCards: [{ seatId: 'SEAT_1', roleId: 'WEREWOLF' }] }),
+        record('LONE_WOLF_PEEK', { id: 'b', phaseId: 'PHASE_WEREWOLVES', observedCards: [{ seatId: 'CENTER_0', roleId: 'SEER' }] }),
+        record('SEER_CENTER_PEEK', { id: 'c', observedCards: [{ seatId: 'CENTER_0', roleId: 'VILLAGER' }, { seatId: 'CENTER_2', roleId: 'TANNER' }] }),
+        record('ROBBER_SWAP', { id: 'd', phaseId: 'PHASE_ROBBER', observedCards: [{ seatId: 'SEAT_0', roleId: 'VILLAGER' }], swappedSeats: ['SEAT_0', 'SEAT_1'] }),
+        record('TROUBLEMAKER_SWAP', { id: 'e', phaseId: 'PHASE_TROUBLEMAKER', swappedSeats: ['SEAT_1', 'SEAT_2'] }),
+        record('WOLF_ALLIES', { id: 'f', phaseId: 'PHASE_WEREWOLVES' }),
+        record('SKIPPED', { id: 'g' }),
+      ],
+      ctx,
+    );
+    expect(chips.map((c) => c.label)).toEqual([
+      '查验·2号狼人',
+      '孤狼偷看·预言家',
+      '中央·村民、皮匠',
+      '强盗换位·得村民',
+      '已互换·2号↔3号',
+      '狼同伴·3号',
+      '已跳过',
+    ]);
+    expect(chips.map((c) => c.title)).toEqual(['预言家查验', '孤狼查看中央席', '预言家查看中央席', '强盗换位', '捣蛋鬼互换', '狼同伴互认', '本回合跳过']);
+    expect(chips[0]).toMatchObject({ mayChange: true, hint: '之后还有强盗、捣蛋鬼行动，这名玩家手里的身份可能已被换走。' });
+    // 中央席只会被酒鬼换走：本日程没有酒鬼，孤狼看到的中央身份不会再变
+    expect(chips[1]).toMatchObject({ mayChange: false });
+  });
+
+  it('失眠者醒来：仍是自己 / 变成别人', () => {
+    const insCtx: MemoryContext = { ...ctx, schedule: FULL_SCHEDULE, myInitialRole: 'INSOMNIAC' };
+    const same = record('INSOMNIAC_PEEK', { id: 'x', phaseId: 'PHASE_INSOMNIAC', observedCards: [{ seatId: 'SEAT_0', roleId: 'INSOMNIAC' }] });
+    const moved = record('INSOMNIAC_PEEK', { id: 'y', phaseId: 'PHASE_INSOMNIAC', observedCards: [{ seatId: 'SEAT_0', roleId: 'WEREWOLF' }] });
+    expect(chipsFrom([same, moved], insCtx).map((c) => c.label)).toEqual(['醒来·仍是失眠者', '醒来·变成狼人']);
+  });
+
+  it('酒鬼局：孤狼看到的中央身份之后可能被酒鬼换走', () => {
+    const k = record('LONE_WOLF_PEEK', { phaseId: 'PHASE_WEREWOLVES', observedCards: [{ seatId: 'CENTER_0', roleId: 'SEER' }] });
+    expect(chipsFrom([k], { ...ctx, schedule: FULL_SCHEDULE })[0]).toMatchObject({ mayChange: true });
+  });
+});
+
+describe('我的身份焦点', () => {
+  const snap = werewolfSnapshot({ myInitialRole: 'ROBBER' });
+  const ctx: MemoryContext = { seats: layoutSeats(snap, ROOM), schedule: SCHEDULE, mySeat: 'SEAT_0', myInitialRole: 'ROBBER', wolfAllyPlayerIds: [] };
+
+  it('没有本人变动线索：按初始身份推理', () => {
+    const f = identityFocusOf('SEER', [record('SEER_PLAYER_PEEK', { observedCards: [{ seatId: 'SEAT_1', roleId: 'WEREWOLF' }] })], { ...ctx, myInitialRole: 'SEER' });
+    expect(f).toEqual({
+      kind: 'steady',
+      initial: 'SEER',
+      current: 'SEER',
+      changed: false,
+      statusZh: '暂无本人变动线索，按「预言家」身份推理',
+      swapZh: null,
+      note: null,
+    });
+    expect(focusCaption(f)).toEqual({ kind: 'role', role: 'SEER' });
+  });
+
+  it('强盗：初始 → 现持，之后还有捣蛋鬼时提醒可能又被换', () => {
+    const k = record('ROBBER_SWAP', { phaseId: 'PHASE_ROBBER', observedCards: [{ seatId: 'SEAT_0', roleId: 'VILLAGER' }], swappedSeats: ['SEAT_0', 'SEAT_2'] });
+    const f = identityFocusOf('ROBBER', [k], ctx);
+    expect(f).toMatchObject({ kind: 'robbed', current: 'VILLAGER', changed: true, statusZh: '初始：强盗 → 现持：村民', swapZh: '3号丙' });
+    expect(f.note).toEqual({ label: '可能又被换', text: '之后还有捣蛋鬼行动，手里的身份可能已被换走', warn: true });
+    expect(captionText(focusCaption(f))).toBe('强盗 → 村民');
+  });
+
+  it('捣蛋鬼：写明互换的两席，自己的身份不变', () => {
+    const k = record('TROUBLEMAKER_SWAP', { phaseId: 'PHASE_TROUBLEMAKER', swappedSeats: ['SEAT_1', 'SEAT_2'] });
+    const f = identityFocusOf('TROUBLEMAKER', [k], { ...ctx, myInitialRole: 'TROUBLEMAKER' });
+    expect(f).toMatchObject({ kind: 'troubled', current: 'TROUBLEMAKER', changed: false, statusZh: '初始：捣蛋鬼 · 已互换 2号 ↔ 3号', swapZh: '2号 ↔ 3号' });
+    expect(f.note).toMatchObject({ label: '自己未变', warn: false });
+    expect(focusCaption(f)).toEqual({ kind: 'role', role: 'TROUBLEMAKER' });
+  });
+
+  it('酒鬼：已与中央席换位，新身份未知', () => {
+    const k = record('DRUNK_SWAP', { phaseId: 'PHASE_DRUNK', swappedSeats: ['SEAT_0', 'CENTER_1'] });
+    const f = identityFocusOf('DRUNK', [k], { ...ctx, schedule: FULL_SCHEDULE, myInitialRole: 'DRUNK' });
+    expect(f).toMatchObject({ kind: 'drunk', current: null, changed: true, statusZh: '初始：酒鬼 → 已与中央席 2换位（新身份未知）', swapZh: '中央席 2' });
+    expect(f.note).toMatchObject({ label: '新身份未知', warn: true });
+    expect(captionText(focusCaption(f))).toBe('酒鬼 → ？');
+  });
+
+  it('失眠者：终态仍是自己 / 已变成别人', () => {
+    const insCtx: MemoryContext = { ...ctx, schedule: FULL_SCHEDULE, myInitialRole: 'INSOMNIAC' };
+    const peek = (roleId: RoleId) => record('INSOMNIAC_PEEK', { phaseId: 'PHASE_INSOMNIAC', observedCards: [{ seatId: 'SEAT_0', roleId }] });
+    expect(identityFocusOf('INSOMNIAC', [peek('INSOMNIAC')], insCtx)).toMatchObject({ kind: 'insomniac', changed: false, statusZh: '初始：失眠者 → 终态：仍是失眠者' });
+    const moved = identityFocusOf('INSOMNIAC', [peek('WEREWOLF')], insCtx);
+    expect(moved).toMatchObject({ kind: 'insomniac', current: 'WEREWOLF', changed: true, statusZh: '初始：失眠者 → 终态：狼人' });
+    expect(moved.note).toMatchObject({ label: '这是终态', warn: false });
+  });
+
+  it('名签文字：只写名字 / 未变 / 初始 → 现在', () => {
+    expect(captionText({ kind: 'role', role: 'SEER' })).toBe('预言家');
+    expect(captionText({ kind: 'kept', role: 'SEER' })).toBe('预言家（未变）');
+    expect(captionText({ kind: 'changed', from: 'ROBBER', to: 'WEREWOLF' })).toBe('强盗 → 狼人');
+    expect(captionText({ kind: 'changed', from: 'DRUNK', to: null })).toBe('酒鬼 → ？');
   });
 });
 
@@ -356,6 +507,46 @@ describe('结算真相', () => {
     expect(r.titleZh).toBe('好人阵营获胜');
     expect(r.emblem).toBe('VILLAGER');
     expect(r.reasonZh).toBe('甲、乙出局，最终身份是猎人、狼人；猎人甲带走了乙');
+    expect(resolutionSteps(r, layoutSeats(werewolfSnapshot(), ROOM))).toEqual([
+      {
+        key: 'hunter-1',
+        order: 1,
+        role: 'HUNTER',
+        label: '猎人·1号带走2号',
+        title: '第 1 步 · 猎人连带出局',
+        detail: '1号甲最终身份是猎人并出局，他投票的2号乙随之出局。',
+      },
+    ]);
+  });
+
+  it('结算名签与因果链：每席「初始 → 最终」或「（未变）」，换位按顺序从初始身份重放', () => {
+    const r = reveal(result);
+    const seats = layoutSeats(werewolfSnapshot(), ROOM);
+    expect(revealCaption(r, 'SEAT_0')).toEqual({ kind: 'changed', from: 'ROBBER', to: 'WEREWOLF' });
+    expect(revealCaption(r, 'SEAT_2')).toEqual({ kind: 'kept', role: 'SEER' });
+    expect(resolutionSteps(r, seats)).toEqual([
+      {
+        key: 'swap-1',
+        order: 1,
+        role: 'ROBBER',
+        label: '强盗·1号⇄2号',
+        title: '第 1 步 · 强盗换位',
+        detail: '1号甲以强盗身份把1号甲与2号乙的身份互换：1号甲拿到「狼人」，2号乙拿到「强盗」。',
+      },
+    ]);
+    expect(revealOverview(r, seats)).toEqual([
+      '1号甲：强盗 → 狼人 · 存活 · 胜',
+      '2号乙：狼人 → 强盗 · 存活 · 负',
+      '3号丙：预言家（未变） · 出局 · 负',
+      '中央席 1：狼人（未变）',
+      '中央席 2：村民（未变）',
+      '中央席 3：捣蛋鬼（未变）',
+    ]);
+  });
+
+  it('步骤序号用带圈数字，超过 20 退回括号', () => {
+    expect([1, 2, 3, 20].map(circled)).toEqual(['①', '②', '③', '⑳']);
+    expect(circled(21)).toBe('(21)');
   });
 
   it('皮匠被投出：皮匠获胜', () => {

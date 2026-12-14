@@ -16,7 +16,7 @@ import { cn } from '../lib/utils';
 import { fetchGameCatalog } from '../net/api';
 import type { WsStatus } from '../net/platform-client';
 import { GuideSheetHost } from './GameGuideEntry';
-import { ClassicWerewolfArt, DrawArt, SpyArt, WerewolfArt } from './GameArt';
+import { AvalonArt, BubbleBattleArt, ClassicWerewolfArt, DrawArt, MegaMinesweeperArt, SpyArt, WerewolfArt } from './GameArt';
 import { Brand, WebrtcMonitorLink, WsStatusBadge } from './PlatformHeader';
 import { useToast } from './Toast';
 
@@ -29,6 +29,9 @@ interface TileStyle {
 const TILE_STYLE: Record<PlayableGameId, TileStyle> = {
   'one-night-werewolf': { art: () => <WerewolfArt />, accent: '#8ea6e6', voice: { icon: <Moon className="size-3.5" />, text: '夜晚自动禁言' } },
   'classic-werewolf': { art: () => <ClassicWerewolfArt />, accent: '#e0703f', voice: { icon: <Moon className="size-3.5" />, text: '夜晚禁言 · 亡灵静音' } },
+  avalon: { art: () => <AvalonArt />, accent: '#8fb0ea', voice: { icon: <Mic className="size-3.5" />, text: '自由语音' } },
+  'bubble-battle': { art: () => <BubbleBattleArt />, accent: '#c084fc', voice: { icon: <Mic className="size-3.5" />, text: '自由语音' } },
+  'mega-minesweeper': { art: () => <MegaMinesweeperArt />, accent: '#d0ad66', voice: { icon: <Mic className="size-3.5" />, text: '自由语音' } },
   spyfall: { art: () => <SpyArt />, accent: '#6fe0c8', voice: { icon: <Mic className="size-3.5" />, text: '自由语音' } },
   'draw-guess': { art: () => <DrawArt />, accent: '#f0a35e', voice: { icon: <Mic className="size-3.5" />, text: '自由语音' } },
 };

@@ -1,6 +1,6 @@
 // 「同游」平台壳层：权威 WebSocket 连接 + 大厅 / 恢复中 / 房间三态；
 // 房间内由 room.gameId 选择游戏舞台；LiveKit 语音、语音胶囊、房间公屏与玩法教程在壳层统一挂载。
-// 四个游戏舞台按需懒加载：大厅首屏只含壳层、大厅与快照守卫（守卫在各自 view-model 中，不牵连舞台分包）。
+// 七个游戏舞台按需懒加载：大厅首屏只含壳层、大厅与快照守卫（守卫在各自 view-model 中，不牵连舞台分包）。
 // /webrtc 全局实时监控页同样懒加载；在房内打开时房间壳层（含语音会话与游戏舞台）保持挂载，只是隐藏。
 import { findGameCatalogEntry, isPlayableGameId, type PlayableGameId } from '@online/shared';
 import * as Dialog from '@radix-ui/react-dialog';
@@ -16,10 +16,13 @@ import { VoiceDock } from './components/VoiceDock';
 import { useAppRoute, type AppRoute } from './lib/app-route';
 import { serverMuteCopy } from './lib/media-policy-text';
 import { initialOf, tintOf } from './lib/player-colors';
-import { browserSessionStorage, loadNickname, saveNickname } from './net/credentials';
+import { browserSessionStorage, loadNickname, saveNickname, type StoredSession } from './net/credentials';
 import { usePlatformSocket, type PlatformSocket } from './net/usePlatformSocket';
+import { isAvalonSnapshot } from './plugins/avalon/view-model';
+import { isBubbleBattleSnapshot } from './plugins/bubble-battle/view-model';
 import { isClassicWerewolfSnapshot } from './plugins/classic-werewolf/view-model';
 import { isDrawGuessSnapshot } from './plugins/draw-guess/view-model';
+import { isMegaMinesweeperSnapshot } from './plugins/mega-minesweeper/view-model';
 import { isSpyfallSnapshot } from './plugins/spyfall/view-model';
 import type { GameStageProps } from './plugins/types';
 import { isWerewolfSnapshot } from './plugins/werewolf/view-model';
@@ -32,6 +35,11 @@ const ClassicWerewolfStage = lazy(() =>
 );
 const SpyfallStage = lazy(() => import('./plugins/spyfall/SpyfallStage').then((m) => ({ default: m.SpyfallStage })));
 const DrawGuessStage = lazy(() => import('./plugins/draw-guess/DrawGuessStage').then((m) => ({ default: m.DrawGuessStage })));
+const AvalonStage = lazy(() => import('./plugins/avalon/AvalonStage').then((m) => ({ default: m.AvalonStage })));
+const BubbleBattleStage = lazy(() => import('./plugins/bubble-battle/BubbleBattleStage').then((m) => ({ default: m.BubbleBattleStage })));
+const MegaMinesweeperStage = lazy(() =>
+  import('./plugins/mega-minesweeper/MegaMinesweeperStage').then((m) => ({ default: m.MegaMinesweeperStage })),
+);
 const GlobalWebrtcPage = lazy(() => import('./components/webrtc/GlobalWebrtcPage').then((m) => ({ default: m.GlobalWebrtcPage })));
 
 export default function App() {
@@ -68,7 +76,7 @@ function Platform() {
 
   let body: ReactNode;
   if (snapshot && session) {
-    body = <RoomShell socket={socket} route={route} navigate={navigate} />;
+    body = <RoomShell socket={socket} session={session} route={route} navigate={navigate} />;
   } else if (route === 'webrtc') {
     body = (
       <Suspense fallback={<PageLoading text="正在载入实时监控…" />}>
@@ -111,12 +119,12 @@ function Restoring() {
   );
 }
 
-function RoomShell({ socket, route, navigate }: { socket: PlatformSocket; route: AppRoute; navigate: (r: AppRoute) => void }) {
-  const { client, status, session, snapshot, voicePolicy, clockOffsetMs, inFlightCommandId, chatMessages } = socket;
+function RoomShell({ socket, session, route, navigate }: { socket: PlatformSocket; session: StoredSession; route: AppRoute; navigate: (r: AppRoute) => void }) {
+  const { client, status, snapshot, voicePolicy, clockOffsetMs, inFlightCommandId, chatMessages } = socket;
   const room = snapshot!.room;
   const game = snapshot!.game;
-  const me = room.members.find((m) => m.playerId === session?.playerId);
-  const selfId = session?.playerId ?? null;
+  const selfId = session.playerId;
+  const me = room.members.find((m) => m.playerId === selfId);
 
   // 成员表只在成员变化时重建：语音采样据此把音轨关联到昵称与身份色，监控台据此画拓扑节点
   const dashboardMembers = useMemo<DashboardMember[]>(
@@ -168,6 +176,7 @@ function RoomShell({ socket, route, navigate }: { socket: PlatformSocket; route:
   );
   const common: Omit<GameStageProps<never>, 'snapshot'> = {
     room,
+    myPlayerId: selfId,
     client,
     voice,
     clockOffsetMs,
@@ -180,6 +189,9 @@ function RoomShell({ socket, route, navigate }: { socket: PlatformSocket; route:
   else if (isWerewolfSnapshot(game, room)) stage = <WerewolfStage snapshot={game} {...common} />;
   else if (isSpyfallSnapshot(game, room)) stage = <SpyfallStage snapshot={game} {...common} />;
   else if (isDrawGuessSnapshot(game, room)) stage = <DrawGuessStage snapshot={game} {...common} />;
+  else if (isAvalonSnapshot(game, room)) stage = <AvalonStage snapshot={game} {...common} />;
+  else if (isBubbleBattleSnapshot(game, room)) stage = <BubbleBattleStage snapshot={game} {...common} />;
+  else if (isMegaMinesweeperSnapshot(game, room)) stage = <MegaMinesweeperStage snapshot={game} {...common} />;
   else stage = <UnsupportedGame />;
 
   const onWebrtc = route === 'webrtc';

@@ -30,10 +30,16 @@ import type { ServerTimingConfig } from './config.js';
 import type { GamePlugin } from './platform/GamePlugin.js';
 import { GamePluginRegistry } from './platform/GamePluginRegistry.js';
 import { PlatformRoomManager } from './platform/PlatformRoomManager.js';
+import { createAvalonPlugin } from './plugins/avalon/AvalonPlugin.js';
+import type { AvalonSessionOptions } from './plugins/avalon/AvalonSession.js';
+import { createBubbleBattlePlugin } from './plugins/bubble-battle/BubbleBattlePlugin.js';
+import type { BubbleBattleSessionOptions } from './plugins/bubble-battle/BubbleBattleSession.js';
 import { createClassicWerewolfPlugin } from './plugins/classic-werewolf/ClassicWerewolfPlugin.js';
 import type { ClassicWerewolfSessionOptions } from './plugins/classic-werewolf/ClassicWerewolfSession.js';
 import { createDrawGuessPlugin } from './plugins/draw-guess/DrawGuessPlugin.js';
 import type { DrawGuessSessionOptions } from './plugins/draw-guess/DrawGuessSession.js';
+import { createMegaMinesweeperPlugin } from './plugins/mega-minesweeper/MegaMinesweeperPlugin.js';
+import type { MegaMinesweeperSessionOptions } from './plugins/mega-minesweeper/MegaMinesweeperSession.js';
 import { createOneNightWerewolfPlugin } from './plugins/one-night-werewolf/OneNightWerewolfPlugin.js';
 import { createSpyfallPlugin } from './plugins/spyfall/SpyfallPlugin.js';
 import type { SpyfallSessionOptions } from './plugins/spyfall/SpyfallSession.js';
@@ -70,6 +76,9 @@ export interface AppServerOptions {
   readonly spyfallOptions?: SpyfallSessionOptions;
   readonly drawGuessOptions?: DrawGuessSessionOptions;
   readonly classicWerewolfOptions?: ClassicWerewolfSessionOptions;
+  readonly avalonOptions?: AvalonSessionOptions;
+  readonly bubbleBattleOptions?: BubbleBattleSessionOptions;
+  readonly megaMinesweeperOptions?: MegaMinesweeperSessionOptions;
   readonly voiceConfig?: LiveKitVoiceConfig;
   readonly voiceService?: LiveKitVoiceService;
   /** WS 协议级 ping/pong 心跳间隔（ms）；传 0 关闭心跳。默认 15000ms。 */
@@ -111,6 +120,9 @@ export function createDefaultPluginRegistry(options?: {
   readonly spyfallOptions?: SpyfallSessionOptions;
   readonly drawGuessOptions?: DrawGuessSessionOptions;
   readonly classicWerewolfOptions?: ClassicWerewolfSessionOptions;
+  readonly avalonOptions?: AvalonSessionOptions;
+  readonly bubbleBattleOptions?: BubbleBattleSessionOptions;
+  readonly megaMinesweeperOptions?: MegaMinesweeperSessionOptions;
   readonly extraPlugins?: readonly GamePlugin[];
 }): GamePluginRegistry {
   const registry = new GamePluginRegistry();
@@ -121,6 +133,9 @@ export function createDefaultPluginRegistry(options?: {
     }),
   );
   registry.register(createClassicWerewolfPlugin(options?.classicWerewolfOptions));
+  registry.register(createAvalonPlugin(options?.avalonOptions));
+  registry.register(createBubbleBattlePlugin(options?.bubbleBattleOptions));
+  registry.register(createMegaMinesweeperPlugin(options?.megaMinesweeperOptions));
   registry.register(createSpyfallPlugin(options?.spyfallOptions));
   registry.register(createDrawGuessPlugin(options?.drawGuessOptions));
   if (options?.extraPlugins) {
@@ -142,6 +157,9 @@ export function createAppServer(
       spyfallOptions: options.spyfallOptions,
       drawGuessOptions: options.drawGuessOptions,
       classicWerewolfOptions: options.classicWerewolfOptions,
+      avalonOptions: options.avalonOptions,
+      bubbleBattleOptions: options.bubbleBattleOptions,
+      megaMinesweeperOptions: options.megaMinesweeperOptions,
       extraPlugins: options.extraPlugins,
     });
 

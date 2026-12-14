@@ -12,9 +12,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useToast } from '../../components/Toast';
 import { computePhaseClock, useServerNow } from '../../lib/time';
 import type { GameStageProps } from '../types';
-import { ActionCenter, MemoryStrip } from './BottomBar';
+import { ActionCenter } from './BottomBar';
 import { CouncilStage } from './CouncilStage';
 import type { SeatVoice } from '../../components/SeatMarks';
+import { IdentityFocusBar, ResolutionChain } from './IdentityFocus';
 import { PhaseRail } from './PhaseRail';
 import { RoleConfigSheet } from './RoleConfigSheet';
 import {
@@ -22,6 +23,8 @@ import {
   chipsFrom,
   configPlayerCount,
   cueForRecord,
+  focusCaption,
+  identityFocusOf,
   interactionFor,
   layoutSeats,
   revealFrom,
@@ -130,6 +133,11 @@ export function WerewolfStage({ snapshot, room, client, voice, clockOffsetMs, bu
   const reveal = useMemo(() => revealFrom(snapshot, seats), [snapshot, seats]);
   const stickers = useMemo(() => (reveal ? {} : stickersFrom(snapshot.myPrivateKnowledge, memoryCtx)), [reveal, snapshot.myPrivateKnowledge, memoryCtx]);
   const chips = useMemo(() => chipsFrom(snapshot.myPrivateKnowledge, memoryCtx), [snapshot.myPrivateKnowledge, memoryCtx]);
+  const myInitialRole = snapshot.myInitialRole;
+  const focus = useMemo(
+    () => (myInitialRole ? identityFocusOf(myInitialRole, snapshot.myPrivateKnowledge, memoryCtx) : null),
+    [myInitialRole, snapshot.myPrivateKnowledge, memoryCtx],
+  );
   const allySeats = useMemo(() => (reveal ? [] : alliesFrom(snapshot.myPrivateKnowledge, memoryCtx)), [reveal, snapshot.myPrivateKnowledge, memoryCtx]);
 
   // 身份池：大厅期房主可调整（目标数量 = 房间人数 + 3）
@@ -221,6 +229,14 @@ export function WerewolfStage({ snapshot, room, client, voice, clockOffsetMs, bu
         </div>
       </div>
 
+      {/* 对局中：我的身份焦点条；结算：因果链（两者都在圆台上方最醒目处，取代原底栏记忆胶囊） */}
+      {reveal ? (
+        <ResolutionChain reveal={reveal} seats={seats} mySeat={snapshot.mySeatId} />
+      ) : (
+        stage !== 'ready' &&
+        focus && <IdentityFocusBar focus={focus} chips={chips} covered={covered} onToggleCover={() => setCovered((c) => !c)} />
+      )}
+
       <main className="relative min-h-0 flex-1">
         <CouncilStage
           stage={stage}
@@ -241,6 +257,7 @@ export function WerewolfStage({ snapshot, room, client, voice, clockOffsetMs, bu
           flight={flight}
           stickers={stickers}
           allySeats={allySeats}
+          myCaption={focus && !covered ? focusCaption(focus) : null}
           reveal={reveal}
           isHost={isHost}
           onSlot={onSlot}
@@ -264,9 +281,8 @@ export function WerewolfStage({ snapshot, room, client, voice, clockOffsetMs, bu
 
       <footer className="relative z-30 shrink-0 border-t bg-base-950/95 px-3 pb-[max(8px,env(safe-area-inset-bottom))] pt-2 md:px-5 md:py-3">
         <div className="flex flex-col gap-2 md:grid md:grid-cols-[1fr_auto_1fr] md:items-center md:gap-4">
-          <div className="min-w-0 md:justify-self-start">
-            <MemoryStrip myInitialRole={snapshot.myInitialRole} covered={covered} chips={chips} seats={seats} showChips={!reveal} />
-          </div>
+          {/* 宽屏三栏的左栏留空，动作居中、语音坞靠右 */}
+          <div className="hidden md:block" aria-hidden />
           <div className="flex min-w-0 items-center gap-2 md:contents">
             <div className="min-w-0 flex-1 md:flex-none">
               <ActionCenter

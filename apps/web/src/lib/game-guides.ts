@@ -1,11 +1,46 @@
 /**
- * 四款原生游戏的玩法教程数据（快速流程 / 身份图鉴 / 胜负与答疑 / 语音与聊天）。
+ * 七款原生游戏的玩法教程数据（快速流程 / 身份图鉴 / 胜负与答疑 / 语音与聊天）。
  *
  * 规则文字按服务端实际实现核对后编写（apps/server 的 ResolutionEngine、ClassicWerewolfSession、
- * SpyfallSession、DrawGuessSession 与 PlatformRoomManager 的禁言联动），不照抄桌游说明书；
- * 角色名取自 @online/shared 的角色表，界面不另起名字。
+ * SpyfallSession、DrawGuessSession、AvalonSession、BubbleBattleSession、MegaMinesweeperSession
+ * 与 PlatformRoomManager 的禁言联动），不照抄桌游说明书；角色名、难度名与计分数值取自
+ * @online/shared 的常量表，界面不另起名字，数值调整后教程自动同步。
  */
-import { CLASSIC_ROLE_DICTIONARY, ROLE_DICTIONARY, type ClassicRoleId, type PlayableGameId, type RoleId } from '@online/shared';
+import {
+  AVALON_MAX_CONSECUTIVE_REJECTIONS,
+  AVALON_META,
+  AVALON_QUEST_WIN_THRESHOLD,
+  AVALON_ROLE_DICTIONARY,
+  AVALON_ROLE_IDS,
+  BUBBLE_BATTLE_DIFFICULTIES,
+  BUBBLE_BATTLE_META,
+  BUBBLE_DIFFICULTY_CONFIGS,
+  BUBBLE_FREEZE_DURATION_MS,
+  BUBBLE_FROZEN_FIRE_COOLDOWN_MS,
+  BUBBLE_MAX_GARBAGE_PER_SHOT,
+  BUBBLE_MAX_PENDING_GARBAGE,
+  BUBBLE_MIN_MATCH_COUNT,
+  BUBBLE_NORMAL_COLORS,
+  BUBBLE_NORMAL_FIRE_COOLDOWN_MS,
+  BUBBLE_VISUAL_META,
+  CLASSIC_ROLE_DICTIONARY,
+  MEGA_MINESWEEPER_COMBO_INCREMENT,
+  MEGA_MINESWEEPER_COMBO_MAX_MULTIPLIER,
+  MEGA_MINESWEEPER_COMBO_STEP,
+  MEGA_MINESWEEPER_META,
+  MEGA_MINESWEEPER_PRESET_CONFIGS,
+  MEGA_MINESWEEPER_RACE_MINE_PENALTY,
+  MEGA_MINESWEEPER_RACE_STUN_MS,
+  MEGA_MINESWEEPER_SCORE_CORRECT_FLAG,
+  MEGA_MINESWEEPER_SCORE_WRONG_FLAG,
+  MEGA_MINESWEEPER_TERRITORY_MINE_PENALTY,
+  MEGA_MINESWEEPER_TERRITORY_STUN_MS,
+  ROLE_DICTIONARY,
+  TERRITORY_BOARD_PRESETS,
+  type ClassicRoleId,
+  type PlayableGameId,
+  type RoleId,
+} from '@online/shared';
 
 /** 阵营色调：决定图鉴里身份徽记的外环颜色。 */
 export type GuideCampTone = 'wolf' | 'village' | 'tanner' | 'god' | 'neutral' | 'spy';
@@ -304,11 +339,261 @@ const DRAW_GUESS: GameGuideDef = {
   ],
 };
 
+/** 毫秒转为教程里的「秒」数字（0.28、1.1、6 等，不补多余的零）。 */
+const sec = (ms: number): string => `${ms / 1000}`;
+
+const ROUTE_TIP: GuideTip = { kind: 'route', text: '语音卡顿时点麦克风旁的诊断按钮，可切换自动 / 直连 / 中继线路。' };
+
+// ------------------------------------------------------------------ 阿瓦隆
+
+const AVALON: GameGuideDef = {
+  gameId: 'avalon',
+  title: AVALON_META.name,
+  players: `${AVALON_META.minPlayers}–${AVALON_META.maxPlayers} 人 · 圆桌组队 · 推理与刺杀`,
+  intro: `蓝方要完成 ${AVALON_QUEST_WIN_THRESHOLD} 轮任务，红方潜伏其中破坏任务；即使蓝方先赢，刺客刺中梅林仍能逆转。`,
+  quickSteps: [
+    {
+      title: '配置并准备',
+      detail: '房主可一键套用推荐配置，或单独开关派西维尔与莫甘娜、莫德雷德、奥伯伦和湖中仙女；配置不合法时会提示原因，全员准备后开局。',
+    },
+    {
+      title: '查看身份与视野',
+      detail: '底部身份条显示你的角色与视野说明；你能看到的红方成员或模糊人影会在对应席位上标出徽记，只有你自己看得到。',
+    },
+    {
+      title: '队长组队与表决',
+      detail: '队长（席位上标「队长」）按任务轨上的人数点选出征成员并提交；随后全员公开投赞成或反对，赞成票严格过半才发车，否则队长顺延给下一位。',
+    },
+    {
+      title: '执行任务',
+      detail: '出征成员匿名选择任务成功或失败，蓝方只能选成功；只公布成功与失败的票数，不公布是谁投的。',
+    },
+    {
+      title: '终局刺杀',
+      detail: `蓝方先完成 ${AVALON_QUEST_WIN_THRESHOLD} 轮任务时进入刺杀：刺客指认一名玩家，刺中梅林则红方反杀获胜，落空则蓝方获胜。`,
+    },
+  ],
+  roles: AVALON_ROLE_IDS.map((r) => {
+    const def = AVALON_ROLE_DICTIONARY[r];
+    return {
+      id: r,
+      name: def.nameZh,
+      camp: def.campLabelZh,
+      tone: def.alignment === 'evil' ? 'wolf' : 'village',
+      skill: `${def.summaryZh}${def.visionHintZh}`,
+    } satisfies GuideRole;
+  }),
+  keyRules: [
+    {
+      question: '怎样算赢？',
+      answer: `任一方先拿下 ${AVALON_QUEST_WIN_THRESHOLD} 轮任务即占上风：红方先破坏 ${AVALON_QUEST_WIN_THRESHOLD} 轮直接获胜；蓝方先完成 ${AVALON_QUEST_WIN_THRESHOLD} 轮后还要过刺杀这一关：刺客指认一名玩家，刺中梅林则红方反杀获胜，落空才算蓝方获胜。`,
+    },
+    {
+      question: '任务怎样算失败？',
+      answer: '出征成员中只要有 1 张失败票，任务即失败；7 人及以上的第 4 轮需要至少 2 张失败票才算失败，任务轨上会标出「2败」。',
+    },
+    {
+      question: '组队被否决会怎样？',
+      answer: `赞成票必须严格过半，平票视为否决。否决后队长顺延给下一位重新组队；连续 ${AVALON_MAX_CONSECUTIVE_REJECTIONS} 次组队被否决，红方直接获胜。顶部的否决计数会逐格亮起提醒，任意一次组队通过后清零。`,
+    },
+    {
+      question: '湖中仙女有什么用？',
+      answer: '7 人及以上可以开启。第 2、3、4 轮任务结束后，持有者查验一名玩家的阵营，结果只有自己看得到；随后湖中仙女移交给被查验者。曾经持有过湖中仙女的玩家不能被查验，也不能查验自己。',
+    },
+    {
+      question: '有人一直不操作怎么办？',
+      answer: '每个阶段都有倒计时：队长超时由系统按座位顺序从队长起补选在线成员；组队表决超时视为反对；任务超时视为成功。',
+    },
+    {
+      question: '手机怎么操作？',
+      answer: '全程点按即可：点席位选人，再点一次取消；点底部按钮提交队伍、投票、执行任务或确认刺杀。任务轨右侧的记录按钮打开历史面板，投票矩阵可以左右滑动查看。',
+    },
+    {
+      question: '电脑怎么操作？',
+      answer: '用鼠标点击席位选人、点击底部按钮提交与投票；历史面板里滚轮翻看每轮任务与完整投票矩阵，点右上角关闭按钮或面板外的空白处退出。',
+    },
+  ],
+  voiceAndChatTips: [
+    { kind: 'mic', text: '全程自由开麦，组队、表决与刺杀阶段都可以讨论；底部麦克风按钮可随时自行闭麦。' },
+    { kind: 'chat', text: '任务票是匿名的，公屏聊天适合整理每轮的出征名单与票型；完整记录也可在历史面板随时复盘。' },
+    ROUTE_TIP,
+  ],
+};
+
+// ------------------------------------------------------------------ 火拼泡泡龙
+
+const BUBBLE_DIFFICULTY_NAMES = BUBBLE_BATTLE_DIFFICULTIES.map((d) => `「${BUBBLE_DIFFICULTY_CONFIGS[d].labelZh}」`).join(' / ');
+const BUBBLE_WARNING_SHOTS = BUBBLE_BATTLE_DIFFICULTIES.map(
+  (d) => `${BUBBLE_DIFFICULTY_CONFIGS[d].labelZh} ${BUBBLE_DIFFICULTY_CONFIGS[d].garbageTriggerShots} 发`,
+).join('、');
+
+const BUBBLE_BATTLE: GameGuideDef = {
+  gameId: 'bubble-battle',
+  title: BUBBLE_BATTLE_META.name,
+  players: `${BUBBLE_BATTLE_META.minPlayers}–${BUBBLE_BATTLE_META.maxPlayers} 人 · 实时对战 · 消除反击`,
+  intro: `每人一块泡泡盘，同色相连 ${BUBBLE_MIN_MATCH_COUNT} 个以上即消除；消得越狠，压到对手头上的攻击行越多，最后存活者获胜。`,
+  quickSteps: [
+    { title: '选难度并准备', detail: `房主在${BUBBLE_DIFFICULTY_NAMES}中选择难度，全员准备后开局；所有人的初始盘面完全相同，公平起跑。` },
+    { title: '瞄准与发射', detail: `沿瞄准虚线射出泡泡，可借左右墙壁反弹；同色相连 ${BUBBLE_MIN_MATCH_COUNT} 个以上消除，失去支撑的泡泡随之掉落。` },
+    { title: '攻击与抵消', detail: '一次消得多、掉落多或打出连击，就会向对手发送攻击行；被攻击时先出现预警，及时打出消除就能抵消。' },
+    { title: '坚持到最后', detail: '压顶会定时把所有人的盘面整体下压一行，泡泡越过底部危险线即被淘汰；最后存活的人获胜。' },
+  ],
+  roles: [
+    {
+      id: 'normal',
+      name: '普通泡泡',
+      camp: '六色基础',
+      tone: 'village',
+      skill: `共 ${BUBBLE_NORMAL_COLORS.length} 种颜色：${BUBBLE_NORMAL_COLORS.map((c) => BUBBLE_VISUAL_META[c].labelZh).join('、')}。同色相连 ${BUBBLE_MIN_MATCH_COUNT} 个以上即消除，盘面上的彩虹泡泡可以当作任意颜色。`,
+    },
+    {
+      id: 'bomb',
+      name: BUBBLE_VISUAL_META.bomb.labelZh,
+      camp: '特殊泡泡',
+      tone: 'wolf',
+      skill: '落点周围 2 圈内的泡泡全部炸开；波及到的其他炸弹会连锁引爆。',
+    },
+    {
+      id: 'rainbow',
+      name: BUBBLE_VISUAL_META.rainbow.labelZh,
+      camp: '特殊泡泡',
+      tone: 'god',
+      skill: '万能色：同时消除与它相连的各色团块；只挨着零散泡泡时消除其中最大的一团；贴在顶上没有邻居时留作万能块。',
+    },
+    {
+      id: 'ice',
+      name: BUBBLE_VISUAL_META.ice.labelZh,
+      camp: '特殊泡泡',
+      tone: 'neutral',
+      skill: `落点周围 1 圈泡泡碎裂，并让被攻击的对手冰冻 ${sec(BUBBLE_FREEZE_DURATION_MS)} 秒：期间发射间隔从 ${sec(BUBBLE_NORMAL_FIRE_COOLDOWN_MS)} 秒拖慢到 ${sec(BUBBLE_FROZEN_FIRE_COOLDOWN_MS)} 秒。`,
+    },
+  ],
+  keyRules: [
+    {
+      question: '分数怎么算？',
+      answer:
+        '每消除 1 个泡泡得 100 分，每掉落 1 个得 220 分，触发特殊泡泡再加 150 分；每发都有消除就累积连击，从第 2 连起每多一连倍率加 0.35，没消除则连击清零；一发清空全盘再奖励 1000 分。',
+    },
+    {
+      question: '攻击行怎么产生？',
+      answer: `单发超出 ${BUBBLE_MIN_MATCH_COUNT} 个的消除、每个掉落的泡泡、连击和清屏都会累积攻击力，每 3 点换 1 行攻击，单发最多 ${BUBBLE_MAX_GARBAGE_PER_SHOT} 行。攻击按座位顺序轮流打向存活的对手。`,
+    },
+    {
+      question: '被攻击了怎么办？',
+      answer: `攻击行不会立刻落下，而是先进入预警。预警期间你自己再发射几发（${BUBBLE_WARNING_SHOTS}）之内只要打出消除，就能抵消至少 1 行，消得越多抵消越多，多出来的攻击力还会反打回去；倒数结束仍未抵消的行一次性压下来。预警最多累积 ${BUBBLE_MAX_PENDING_GARBAGE} 行。`,
+    },
+    {
+      question: '三种难度有什么区别？',
+      answer: BUBBLE_BATTLE_DIFFICULTIES.map((d) => `${BUBBLE_DIFFICULTY_CONFIGS[d].labelZh}：${BUBBLE_DIFFICULTY_CONFIGS[d].descriptionZh}`).join('；') + '。',
+    },
+    {
+      question: '名次怎么排？',
+      answer: '只剩一人存活时对局结束：存活者第一，其余按淘汰先后排名，越晚淘汰名次越高；同一波压顶同时淘汰的玩家再比较总分。',
+    },
+    {
+      question: '手机怎么操作？',
+      answer: '单指在盘面上按住拖动瞄准，松手即发射；把手指拖回发射口下方再松手可以取消。底部操控栏：按住 ◀ ▶ 微调角度，「交换」对调当前与备用泡泡，「发射」直接射出，喇叭按钮开关本机音效。',
+    },
+    {
+      question: '电脑怎么操作？',
+      answer: '移动鼠标瞄准，左键发射，右键交换备用泡泡；键盘 A / D 或左右方向键微调角度，空格交换，回车发射。在聊天框里打字时快捷键不会误触。',
+    },
+  ],
+  voiceAndChatTips: [
+    { kind: 'mic', text: '对战全程开麦，适合实时喊话互相施压；底部麦克风按钮可随时自行闭麦，喇叭按钮只开关游戏音效、不影响语音。' },
+    { kind: 'chat', text: '公屏聊天在对局中也可以用，但双手忙着发射时更推荐直接开麦。' },
+    ROUTE_TIP,
+  ],
+};
+
+// ------------------------------------------------------------------ 大屏竞技扫雷
+
+const MINESWEEPER_MINUTES = Object.values(MEGA_MINESWEEPER_PRESET_CONFIGS).map((p) => p.defaultDurationSec / 60);
+
+const MEGA_MINESWEEPER: GameGuideDef = {
+  gameId: 'mega-minesweeper',
+  title: MEGA_MINESWEEPER_META.name,
+  players: `${MEGA_MINESWEEPER_META.minPlayers}–${MEGA_MINESWEEPER_META.maxPlayers} 人 · 共享大雷区 · 抢分竞速`,
+  intro: '阵地战全员在同一张超大雷区里抢翻安全格、插旗排雷；竞速赛每人一张完全相同的雷盘，比谁先清盘。',
+  quickSteps: [
+    {
+      title: '选模式与地图',
+      detail: `房主选择阵地战或竞速赛；阵地战可选${TERRITORY_BOARD_PRESETS.map((id) => MEGA_MINESWEEPER_PRESET_CONFIGS[id].labelZh).join('、')}。全员准备后开局，限时 ${Math.min(...MINESWEEPER_MINUTES)}–${Math.max(...MINESWEEPER_MINUTES)} 分钟。`,
+    },
+    {
+      title: '找到起点',
+      detail: '阵地战里第一个被翻开的格子周围 3×3 必定无雷；竞速赛的雷盘开局就已生成，只有盘面中央脉冲圈标出的推荐起点保证周围 3×3 无雷，从那里开局最稳。零格会自动展开一大片。',
+    },
+    { title: '翻格与插旗', detail: '数字表示周围 8 格里的雷数。确定是雷就插旗；数字周围的旗数已经等于数字时，对数字快开，一次翻开其余邻格。' },
+    { title: '结算排名', detail: '时间到或雷区清完即结算：阵地战按总分排名，竞速赛按清盘先后排名；结算时公开全部雷位。' },
+  ],
+  roles: [
+    {
+      id: 'reveal',
+      name: '翻开',
+      camp: '基础操作',
+      tone: 'village',
+      skill: `翻开一格：安全格按翻开格数得分并累积连击，连续安全翻格每 ${MEGA_MINESWEEPER_COMBO_STEP} 次倍率加 ${MEGA_MINESWEEPER_COMBO_INCREMENT}，最高 ${MEGA_MINESWEEPER_COMBO_MAX_MULTIPLIER} 倍。阵地战里你翻开的格子会染上你的颜色。`,
+    },
+    {
+      id: 'flag',
+      name: '插旗',
+      camp: '基础操作',
+      tone: 'god',
+      skill: `标记地雷：插对加 ${MEGA_MINESWEEPER_SCORE_CORRECT_FLAG} 分并锁定这颗雷；插错扣 ${Math.abs(MEGA_MINESWEEPER_SCORE_WRONG_FLAG)} 分、连击清零，旗子会自动撤回。所以盘面上留下的旗子都是真雷。`,
+    },
+    {
+      id: 'chord',
+      name: '快开',
+      camp: '进阶操作',
+      tone: 'spy',
+      skill: '对已翻开的数字使用：周围已确认的雷（旗子与已引爆的雷）数量等于数字时，一次翻开其余全部邻格；条件不满足时数字会闪一下提示。',
+    },
+    {
+      id: 'mine',
+      name: '地雷',
+      camp: '危险',
+      tone: 'wolf',
+      skill: `阵地战踩雷扣 ${Math.abs(MEGA_MINESWEEPER_TERRITORY_MINE_PENALTY)} 分并眩晕 ${sec(MEGA_MINESWEEPER_TERRITORY_STUN_MS)} 秒，竞速赛扣 ${Math.abs(MEGA_MINESWEEPER_RACE_MINE_PENALTY)} 分并眩晕 ${sec(MEGA_MINESWEEPER_RACE_STUN_MS)} 秒；眩晕期间不能翻格、插旗或快开，连击清零。`,
+    },
+  ],
+  keyRules: [
+    {
+      question: '分数怎么算？',
+      answer: `安全翻格按格数得分（零格连片展开时按格数开方加成，避免一下翻太多失衡），再乘以连击倍率；插对旗加 ${MEGA_MINESWEEPER_SCORE_CORRECT_FLAG} 分，插错扣 ${Math.abs(MEGA_MINESWEEPER_SCORE_WRONG_FLAG)} 分；踩雷扣分并眩晕。插错旗或踩雷都会让连击清零。`,
+    },
+    {
+      question: '阵地战和竞速赛有什么区别？',
+      answer: '阵地战全员共享一张大雷区，翻开的格子按玩家颜色染色，还能看到每个人的实时光标与昵称；竞速赛每人一张由同一种子生成、完全相同的雷盘，互相看不到格子，只看得到彼此的清盘进度。',
+    },
+    {
+      question: '什么时候结束？',
+      answer: '阵地战在全部安全格被翻开、全部地雷被排除或引爆、或时间到时结束，按总分排名；竞速赛有人率先翻完全部安全格就立即结束，按清盘先后、翻开格数排名。',
+    },
+    {
+      question: '手机怎么操作？',
+      answer: '底部工具栏切换「翻开 / 插旗 / 拖动」，轻点格子按当前工具操作；在未翻开的格子上长按约 0.4 秒直接插旗，轻点数字即快开。单指拖动平移地图，双指捏合缩放，缩放按钮可以放大、缩小或复位视角。',
+    },
+    {
+      question: '电脑怎么操作？',
+      answer: '左键翻开（选了「插旗」工具时左键插旗），右键插旗，中键或双击数字快开；滚轮以鼠标位置为中心缩放，按住空格或右键拖动平移地图；键盘 + / - 缩放，0 复位视角。',
+    },
+  ],
+  voiceAndChatTips: [
+    { kind: 'mic', text: '全程自由开麦：阵地战可以互相提醒危险区域，也可以虚张声势抢地盘；麦克风按钮可随时自行闭麦。' },
+    { kind: 'chat', text: '公屏聊天随时可用；阵地战里每个人的光标都带昵称，报位置时可以直接说「看我光标」。' },
+    ROUTE_TIP,
+  ],
+};
+
 export const GAME_GUIDES: Record<PlayableGameId, GameGuideDef> = {
   'one-night-werewolf': ONE_NIGHT,
   'classic-werewolf': CLASSIC,
   spyfall: SPYFALL,
   'draw-guess': DRAW_GUESS,
+  avalon: AVALON,
+  'bubble-battle': BUBBLE_BATTLE,
+  'mega-minesweeper': MEGA_MINESWEEPER,
 };
 
 export function guideOf(gameId: string | null | undefined): GameGuideDef | null {
@@ -319,6 +604,11 @@ export function guideOf(gameId: string | null | undefined): GameGuideDef | null 
 /** 一夜狼人杀身份池配置面板复用的技能说明。 */
 export function oneNightSkillOf(role: RoleId): string {
   return ONE_NIGHT_SKILLS[role];
+}
+
+/** 图鉴里某个身份的阵营与技能说明：配置面板、身份焦点条与「点开看说明」共用同一份文字。 */
+export function guideRoleOf(gameId: PlayableGameId, roleId: string): GuideRole | null {
+  return GAME_GUIDES[gameId].roles.find((r) => r.id === roleId) ?? null;
 }
 
 export const GUIDE_TABS = [

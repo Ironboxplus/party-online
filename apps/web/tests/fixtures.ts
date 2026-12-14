@@ -1,11 +1,23 @@
 // 单测公共夹具：按 @online/shared 契约构造房间 / 快照（字段缺省值与服务端初始状态一致）。
 import {
+  AVALON_TEAM_SIZES,
   CENTER_SEAT_IDS,
+  DEFAULT_AVALON_CONFIG,
   PLAYER_SEAT_IDS,
+  createEmptyBubbleGrid,
+  resolveMegaMinesweeperConfig,
+  type AvalonPlayerPublicView,
+  type AvalonSnapshot,
+  type BubbleBattlePlayerView,
+  type BubbleBattleSnapshot,
   type ClassicPlayerPublicView,
   type ClassicWerewolfSnapshot,
   type DrawGuessSnapshot,
   type MediaPolicy,
+  type MegaMinesweeperBoardProgress,
+  type MegaMinesweeperCellView,
+  type MegaMinesweeperPlayerView,
+  type MegaMinesweeperSnapshot,
   type PublicMemberView,
   type PublicRoomMeta,
   type SpyfallSnapshot,
@@ -200,6 +212,173 @@ export function drawGuessSnapshot(extra: Partial<DrawGuessSnapshot> = {}): DrawG
     guessedPlayerIds: [],
     recentGuesses: [],
     scores: [],
+    ...extra,
+  };
+}
+
+// ------------------------------------------------------------------ 阿瓦隆
+
+export function avalonPlayers(n: number, extra: (i: number) => Partial<AvalonPlayerPublicView> = () => ({})): AvalonPlayerPublicView[] {
+  return Array.from({ length: n }, (_, i) => ({
+    playerId: pid(i),
+    nickname: nick(i),
+    seatIndex: i,
+    colorIndex: i,
+    isConnected: true,
+    isLeader: false,
+    isOnProposedTeam: false,
+    isLadyHolder: false,
+    hasHeldLady: false,
+    hasBeenLadyChecked: false,
+    ...extra(i),
+  }));
+}
+
+/** 阿瓦隆快照：缺省为 5 人大厅（注意服务端快照不带 myPlayerId，本人身份由舞台参数传入）。 */
+export function avalonSnapshot(extra: Partial<AvalonSnapshot> = {}): AvalonSnapshot {
+  const players = extra.players ?? avalonPlayers(5);
+  return {
+    phase: 'LOBBY',
+    roundId: null,
+    phaseStartedAt: null,
+    phaseEndsAt: null,
+    config: DEFAULT_AVALON_CONFIG,
+    plannedRoles: [],
+    players,
+    currentQuestNumber: 1,
+    teamSizeRequired: AVALON_TEAM_SIZES[players.length]?.[0] ?? 2,
+    twoFailsRequired: false,
+    questTeamSizes: AVALON_TEAM_SIZES[players.length] ?? [2, 3, 2, 3, 3],
+    leaderPlayerId: null,
+    rejectedCount: 0,
+    proposedTeam: [],
+    teamVoteSubmittedIds: [],
+    myTeamVote: null,
+    questVoteSubmittedIds: [],
+    myQuestVote: null,
+    questHistory: [],
+    voteHistory: [],
+    ladyHolderPlayerId: null,
+    ladyHistory: [],
+    ladyCheckedPlayerIds: [],
+    ladyIneligiblePlayerIds: [],
+    goodWins: 0,
+    evilWins: 0,
+    myRole: null,
+    myAlignment: null,
+    knownPlayers: [],
+    myLadyFindings: [],
+    canIMakeDecision: false,
+    gameOver: null,
+    ...extra,
+  };
+}
+
+// ------------------------------------------------------------------ 火拼泡泡龙
+
+export function bubblePlayer(i: number, extra: Partial<BubbleBattlePlayerView> = {}): BubbleBattlePlayerView {
+  return {
+    playerId: pid(i),
+    nickname: nick(i),
+    colorIndex: i,
+    alive: true,
+    score: 0,
+    combo: 0,
+    maxCombo: 0,
+    poppedTotal: 0,
+    droppedTotal: 0,
+    pendingGarbage: 0,
+    pendingGarbageCountdown: 0,
+    frozenUntil: 0,
+    currentBubble: 'crimson',
+    nextBubble: 'azure',
+    aimAngleRad: 0,
+    grid: createEmptyBubbleGrid(),
+    ...extra,
+  };
+}
+
+/** 火拼泡泡龙快照：缺省为 2 人大厅、本人是第 0 位。 */
+export function bubbleSnapshot(extra: Partial<BubbleBattleSnapshot> = {}): BubbleBattleSnapshot {
+  return {
+    phase: 'LOBBY',
+    roundId: null,
+    difficulty: 'classic',
+    startedAt: null,
+    endedAt: null,
+    nextPressureAt: null,
+    pressureLevel: 0,
+    fireCooldownMs: 280,
+    frozenFireCooldownMs: 1100,
+    players: [bubblePlayer(0), bubblePlayer(1)],
+    myPlayerId: P0,
+    winnerPlayerId: null,
+    rankings: [],
+    ...extra,
+  };
+}
+
+// ------------------------------------------------------------------ 大屏竞技扫雷
+
+export function minesweeperPlayer(i: number, extra: Partial<MegaMinesweeperPlayerView> = {}): MegaMinesweeperPlayerView {
+  return {
+    rank: i + 1,
+    playerId: pid(i),
+    nickname: nick(i),
+    colorIndex: i,
+    score: 0,
+    combo: 0,
+    comboMultiplier: 1,
+    safeCellsClaimed: 0,
+    flagsCorrect: 0,
+    wrongFlags: 0,
+    minesHit: 0,
+    progressPercent: 0,
+    stunnedUntil: null,
+    finishedAt: null,
+    ...extra,
+  };
+}
+
+export function minesweeperProgress(extra: Partial<MegaMinesweeperBoardProgress> = {}): MegaMinesweeperBoardProgress {
+  return {
+    totalCells: 16,
+    totalSafeCells: 13,
+    mineCount: 3,
+    revealedSafeCount: 0,
+    flaggedMineCount: 0,
+    explodedMineCount: 0,
+    remainingMines: 3,
+    progressPercent: 0,
+    ...extra,
+  };
+}
+
+/** 大屏扫雷快照：缺省为 4×4、全部未翻开的阵地战对局（roundId 'r1'），本人是第 0 位。 */
+export function minesweeperSnapshot(extra: Partial<MegaMinesweeperSnapshot> = {}, cells?: readonly MegaMinesweeperCellView[]): MegaMinesweeperSnapshot {
+  const config = { ...resolveMegaMinesweeperConfig({ mode: 'territory' }), cols: 4, rows: 4, mineCount: 3 };
+  return {
+    phase: 'PLAYING',
+    roundId: 'r1',
+    config,
+    phaseStartedAt: 0,
+    phaseEndsAt: 180_000,
+    myPlayerId: P0,
+    board: {
+      cols: 4,
+      rows: 4,
+      mineCount: 3,
+      minesGenerated: false,
+      recommendedStartCell: null,
+      cells: cells ?? Array.from({ length: 16 }, (): MegaMinesweeperCellView => ({ s: 'H' })),
+      progress: minesweeperProgress(),
+    },
+    players: [minesweeperPlayer(0), minesweeperPlayer(1)],
+    cursors: [],
+    revealedMineIndices: [],
+    endReason: null,
+    winnerPlayerId: null,
+    winnerPlayerIds: [],
     ...extra,
   };
 }

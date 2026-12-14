@@ -24,19 +24,22 @@ import { cn } from '../../lib/utils';
 import { AstrolabeBackdrop } from '../../components/AstrolabeBackdrop';
 import { RingSeatAnchor } from '../../components/MemberSeat';
 import type { SeatVoice } from '../../components/SeatMarks';
-import { NamePill, OutcomeMark, VoteChip, VotePips } from './Marks';
+import { NamePill, OutcomeMark, RoleCaptionTag, VoteChip, VotePips } from './Marks';
 import { MOON, RoleToken, WOLF } from './RoleToken';
 import { SealNode } from './SealNode';
 import { SeatNode, type NodeTarget, type SeatFace } from './SeatNode';
 import {
   CENTER_LABEL,
+  captionText,
   isNightStage,
+  revealCaption,
   roleName,
   type AllyKind,
   type Flash,
   type Flight,
   type Interaction,
   type RevealView,
+  type RoleCaption,
   type SeatInfo,
   type StagePhase,
   type Sticker,
@@ -62,6 +65,8 @@ export interface CouncilStageProps {
   flight: Flight | null;
   stickers: Partial<Record<SeatId, Sticker>>;
   allySeats: readonly { seat: PlayerSeatId; kind: AllyKind }[];
+  /** 本人席位下方的中文名签（遮住身份时为 null）。 */
+  myCaption: RoleCaption | null;
   reveal: RevealView | null;
   isHost: boolean;
   onSlot: (s: SeatId) => void;
@@ -89,6 +94,8 @@ interface ArcSpec {
 
 /** 结算横幅（两行原因 + 上边距）占用的顶部高度。 */
 const BANNER_RESERVE = 84;
+/** 席位下方中文名签（约 17px 高）与上下间距占用的高度；准备期没有身份，不预留。 */
+const CAPTION_RESERVE = 24;
 
 // ------------------------------------------------------------------ 锚点测量
 
@@ -132,14 +139,14 @@ interface Layout {
   readonly poolPx: number;
 }
 
-function layoutFor(w: number, h: number, seats: readonly SeatInfo[], result: boolean): Layout {
-  // 名字胶囊 24 + 间距 6；结算时下方再挂一条票数标尺，顶部让出结算横幅
+function layoutFor(w: number, h: number, seats: readonly SeatInfo[], result: boolean, captions: boolean): Layout {
+  // 名字胶囊 24 + 间距 6；对局中圆盘与名字之间再挂一枚身份名签；结算时下方再挂一条票数标尺，顶部让出结算横幅
   const ring = placeRing(
     w,
     h,
     seats.map((s) => s.slot),
     seats.map((s) => s.isMe),
-    { label: result ? 56 : 30, topReserve: result ? BANNER_RESERVE : 0 },
+    { label: (result ? 56 : 30) + (captions ? CAPTION_RESERVE : 0), topReserve: result ? BANNER_RESERVE : 0 },
   );
   const { frame, wide } = ring;
   const n = seats.length;
@@ -158,7 +165,8 @@ export function CouncilStage(props: CouncilStageProps) {
   const { reveal, stage, seats } = props;
   const night = isNightStage(stage);
   const size = useElementSize(stageRef);
-  const layout = useMemo(() => layoutFor(size.w, size.h, seats, Boolean(reveal)), [size.w, size.h, seats, reveal]);
+  const captions = stage !== 'ready';
+  const layout = useMemo(() => layoutFor(size.w, size.h, seats, Boolean(reveal), captions), [size.w, size.h, seats, reveal, captions]);
   const signature = `${stage}|${props.knowledge.length}|${reveal ? 1 : 0}|${props.myInitialRole}|${size.w}x${size.h}|${seats
     .map((s) => s.playerId ?? '-')
     .join(',')}`;
@@ -180,7 +188,7 @@ export function CouncilStage(props: CouncilStageProps) {
   /** 弧线小标避开席位、中央席、名字胶囊、中央席名和彼此。 */
   const chipSpots = useMemo(() => {
     const obstacles: Rect[] = Object.entries(boxes)
-      .filter(([k]) => k.startsWith('node-') || k.startsWith('cap-') || k.startsWith('pill-'))
+      .filter(([k]) => k.startsWith('node-') || k.startsWith('cap-') || k.startsWith('pill-') || k.startsWith('tag-'))
       .map(([k, b]) => {
         const grow = k.startsWith('node-') ? 14 : 6;
         return { x: b.x, y: b.y, w: b.w + grow, h: b.h + grow };
@@ -221,9 +229,17 @@ export function CouncilStage(props: CouncilStageProps) {
   const dimOf = (slot: SeatId) => (related ? !related.slots.has(slot) : false);
   const hiOf = (slot: SeatId) => Boolean(related && reveal && related.slots.has(slot));
 
+  /** 席位名签：结算写「初始 → 最终 / 未变」，查验瞬间写看到的身份，本人席位写焦点条给出的状态。 */
+  const captionOf = (slot: SeatId, f: { role: RoleId } | null, me: boolean): RoleCaption | null => {
+    if (reveal) return revealCaption(reveal, slot);
+    if (f) return { kind: 'role', role: f.role };
+    return me ? props.myCaption : null;
+  };
+
   function seal(c: CenterSeatId) {
     const f = flashOf(c);
     const role = reveal ? reveal.currentRole[c] : f ? f.role : null;
+    const caption = captionOf(c, f, false);
     return (
       <SealNode
         key={c}
@@ -234,10 +250,11 @@ export function CouncilStage(props: CouncilStageProps) {
         selectedIndex={selIndex(c)}
         sticker={f ? null : props.stickers[c]}
         initial={initialOf(c)}
+        caption={caption}
         diameter={layout.sealPx}
         dim={dimOf(c)}
         highlight={hiOf(c)}
-        ariaLabel={role ? `${CENTER_LABEL[c]}：${roleName(role)}` : `${CENTER_LABEL[c]}，未发身份`}
+        ariaLabel={caption ? `${CENTER_LABEL[c]}：${captionText(caption)}` : `${CENTER_LABEL[c]}，未发身份`}
         onClick={legal.has(c) ? () => props.onSlot(c) : undefined}
         onHover={reveal ? (on) => setHover(on ? { kind: 'slot', slot: c } : null) : undefined}
       />
@@ -260,7 +277,7 @@ export function CouncilStage(props: CouncilStageProps) {
         : me && props.myInitialRole && !reveal
           ? props.onToggleCover
           : undefined;
-    const shown = face.kind === 'role' ? face.role : null;
+    const caption = captionOf(s.seatId, f, me && !props.covered);
     const pid = s.playerId;
     const diameter = place.diameter;
     return (
@@ -283,10 +300,11 @@ export function CouncilStage(props: CouncilStageProps) {
             dim={dimOf(s.seatId)}
             highlight={hiOf(s.seatId)}
             diameter={diameter}
-            ariaLabel={`${me ? '我的席位' : `${s.seatNo} 号${s.name}的席位`}${shown ? `：${roleName(shown)}` : ''}`}
+            ariaLabel={`${me ? '我的席位' : `${s.seatNo} 号${s.name}的席位`}${caption ? `：${captionText(caption)}` : ''}`}
             onClick={onClick}
           />
         </div>
+        {caption && <RoleCaptionTag caption={caption} maxWidth={place.labelWidth} anchor={`tag-${s.seatId}`} />}
         <NamePill seat={s} maxWidth={place.labelWidth}>
           {stage === 'discuss' && pid && props.readyToVote.has(pid) && <VoteChip />}
           {reveal && pid && <OutcomeMark win={reveal.winnerPlayerIds.has(pid)} />}

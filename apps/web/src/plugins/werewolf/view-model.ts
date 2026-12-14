@@ -134,6 +134,20 @@ export function seatLabel(seatId: SeatId, seats: readonly SeatInfo[]): string {
   return seats.find((s) => s.seatId === seatId)?.name ?? '';
 }
 
+/** 短称：玩家席「2号」，中央席「中央席 1」（徽标、步骤条里用）。 */
+export function seatNoLabel(seatId: SeatId, seats: readonly SeatInfo[]): string {
+  if (isCenterSeatId(seatId)) return CENTER_LABEL[seatId];
+  const s = seats.find((x) => x.seatId === seatId);
+  return s ? `${s.seatNo}号` : '';
+}
+
+/** 全称：玩家席「2号乙」，中央席「中央席 1」（说明卡片里用）。 */
+export function seatFullLabel(seatId: SeatId, seats: readonly SeatInfo[]): string {
+  if (isCenterSeatId(seatId)) return CENTER_LABEL[seatId];
+  const s = seats.find((x) => x.seatId === seatId);
+  return s ? `${s.seatNo}号${s.name}` : '';
+}
+
 // ------------------------------------------------------------------ 身份池配置
 
 /** 配置面板按房间人数计算目标身份数（3–10 人，少于 3 人按 3 人预览，与服务端大厅席位数一致）。 */
@@ -296,11 +310,35 @@ export function interactionFor(snapshot: WerewolfSnapshot, seats: readonly SeatI
 const LATER = '，之后可能又被调换';
 const SWAP_PHASES: readonly NightPhaseId[] = ['PHASE_ROBBER', 'PHASE_TROUBLEMAKER', 'PHASE_DRUNK'];
 
+/** 该记录之后的公开日程里还会发生的换位回合（强盗 / 捣蛋鬼 / 酒鬼）。 */
+export function laterSwapPhases(record: KnowledgeRecord, schedule: readonly NightPhaseId[]): NightPhaseId[] {
+  const idx = schedule.indexOf(record.phaseId);
+  return schedule.slice(idx + 1).filter((p) => SWAP_PHASES.includes(p));
+}
+
 /** 该记录涉及的玩家席位在之后的公开日程里是否还可能被调换。 */
 export function mayHaveChanged(record: KnowledgeRecord, schedule: readonly NightPhaseId[]): boolean {
-  const idx = schedule.indexOf(record.phaseId);
-  return schedule.slice(idx + 1).some((p) => SWAP_PHASES.includes(p));
+  return laterSwapPhases(record, schedule).length > 0;
 }
+
+/** 记录里的某个席位之后还可能被换走吗：玩家席之后有任一换位回合即可能；中央席只会被之后的酒鬼换走。 */
+export function seatMayChange(seatId: SeatId, record: KnowledgeRecord, schedule: readonly NightPhaseId[]): boolean {
+  const later = laterSwapPhases(record, schedule);
+  return isCenterSeatId(seatId) ? later.includes('PHASE_DRUNK') : later.length > 0;
+}
+
+/** 本人席位之后还会经历的换位回合：酒鬼只换他自己的席位，所以只有本人就是酒鬼时才算。 */
+function mySeatLaterSwaps(record: KnowledgeRecord, ctx: Pick<MemoryContext, 'schedule' | 'myInitialRole'>): NightPhaseId[] {
+  return laterSwapPhases(record, ctx.schedule).filter((p) => p !== 'PHASE_DRUNK' || ctx.myInitialRole === 'DRUNK');
+}
+
+/** 「之后还有强盗、捣蛋鬼行动，X可能已被换走」：按公开日程写明还有谁会换位；没有则为空串。 */
+function laterNote(phases: readonly NightPhaseId[], what: string): string {
+  return phases.length > 0 ? `之后还有${phases.map((p) => roleName(NIGHT_PHASE_TO_ROLE[p])).join('、')}行动，${what}可能已被换走` : '';
+}
+
+/** 非空时补句号。 */
+const sentence = (s: string) => (s ? `${s}。` : '');
 
 /**
  * 从「…「甲、乙」…」形式的记录里找出对应玩家：在 candidates 中找一组（至多 3 人、任意顺序）以「、」连接后
@@ -394,7 +432,7 @@ export function stickersFrom(knowledge: readonly KnowledgeRecord[], ctx: MemoryC
       case 'SEER_CENTER_PEEK':
       case 'SEER_PLAYER_PEEK':
         for (const c of k.observedCards) {
-          const change = isPlayerSeatId(c.seatId) && flag;
+          const change = seatMayChange(c.seatId, k, ctx.schedule);
           out[c.seatId] = {
             role: c.roleId,
             icon: 'eye',
@@ -406,12 +444,13 @@ export function stickersFrom(knowledge: readonly KnowledgeRecord[], ctx: MemoryC
       case 'ROBBER_SWAP': {
         const got = k.observedCards[0];
         const target = k.swappedSeats?.[1];
+        const mine = mySeatLaterSwaps(k, ctx).length > 0;
         if (got && ctx.mySeat) {
           out[ctx.mySeat] = {
             role: got.roleId,
             icon: 'swap',
-            mayChange: flag,
-            tip: `${target ? `从${name(target)}` : ''}窃得${roleName(got.roleId)}${flag ? LATER : ''}`,
+            mayChange: mine,
+            tip: `${target ? `从${name(target)}` : ''}窃得${roleName(got.roleId)}${mine ? LATER : ''}`,
           };
         }
         if (target && ctx.myInitialRole) {
@@ -431,7 +470,8 @@ export function stickersFrom(knowledge: readonly KnowledgeRecord[], ctx: MemoryC
       case 'DRUNK_SWAP': {
         const center = k.swappedSeats?.find(isCenterSeatId);
         if (center && ctx.mySeat) {
-          out[ctx.mySeat] = { icon: 'swap', mayChange: flag, tip: `你与${name(center)}盲换了身份，新身份未知${flag ? LATER : ''}` };
+          const mine = mySeatLaterSwaps(k, ctx).length > 0;
+          out[ctx.mySeat] = { icon: 'swap', mayChange: mine, tip: `你与${name(center)}盲换了身份，新身份未知${mine ? LATER : ''}` };
           if (ctx.myInitialRole) {
             out[center] = { role: ctx.myInitialRole, icon: 'swap', mayChange: false, tip: `${name(center)}现在是你换出的${roleName(ctx.myInitialRole)}` };
           }
@@ -457,72 +497,157 @@ export function stickersFrom(knowledge: readonly KnowledgeRecord[], ctx: MemoryC
   return out;
 }
 
-/** 底部记忆胶囊。 */
-export type MemoryChip =
-  | { readonly key: string; readonly kind: 'seen'; readonly seats: SeatId[]; readonly roles: RoleId[]; readonly mayChange: boolean; readonly tip: string }
-  | { readonly key: string; readonly kind: 'allies'; readonly role: RoleId; readonly allies: string[]; readonly tip: string }
-  | { readonly key: string; readonly kind: 'robbed'; readonly from: SeatId | null; readonly got: RoleId; readonly mayChange: boolean; readonly tip: string }
-  | { readonly key: string; readonly kind: 'troubled'; readonly a: SeatId; readonly b: SeatId; readonly tip: string }
-  | { readonly key: string; readonly kind: 'drunk'; readonly center: CenterSeatId; readonly tip: string }
-  | { readonly key: string; readonly kind: 'skipped'; readonly tip: string };
+/** 夜晚见闻徽标的文字：徽标短词、说明卡片标题、看到 / 做了什么、对局势的影响。 */
+interface ChipCopy {
+  readonly key: string;
+  /** 徽标上常驻的短词（如「查验·2号狼人」）。 */
+  readonly label: string;
+  /** 说明卡片标题。 */
+  readonly title: string;
+  /** 看到 / 做了什么（一句话）。 */
+  readonly tip: string;
+  /** 这条信息意味着什么、还要提防什么。 */
+  readonly hint: string;
+}
+
+/** 本人的夜晚见闻（焦点条上的可点说明徽标）。 */
+export type MemoryChip = ChipCopy &
+  (
+    | { readonly kind: 'seen'; readonly seats: SeatId[]; readonly roles: RoleId[]; readonly mayChange: boolean }
+    | { readonly kind: 'allies'; readonly role: RoleId; readonly allies: string[] }
+    | { readonly kind: 'robbed'; readonly from: SeatId | null; readonly got: RoleId; readonly mayChange: boolean }
+    | { readonly kind: 'troubled'; readonly a: SeatId; readonly b: SeatId }
+    | { readonly kind: 'drunk'; readonly center: CenterSeatId }
+    | { readonly kind: 'skipped' }
+  );
+
+const PEEK_TITLE: Record<'LONE_WOLF_PEEK' | 'SEER_PLAYER_PEEK' | 'SEER_CENTER_PEEK' | 'INSOMNIAC_PEEK', string> = {
+  LONE_WOLF_PEEK: '孤狼查看中央席',
+  SEER_PLAYER_PEEK: '预言家查验',
+  SEER_CENTER_PEEK: '预言家查看中央席',
+  INSOMNIAC_PEEK: '失眠者醒来查看',
+};
 
 export function chipsFrom(knowledge: readonly KnowledgeRecord[], ctx: MemoryContext): MemoryChip[] {
   const name = (s: SeatId) => seatLabel(s, ctx.seats);
-  const nameOf = (pid: string) => ctx.seats.find((s) => s.playerId === pid)?.name ?? '';
+  const no = (s: SeatId) => seatNoLabel(s, ctx.seats);
+  const seatOfPid = (pid: string) => ctx.seats.find((s) => s.playerId === pid);
+  const nameOf = (pid: string) => seatOfPid(pid)?.name ?? '';
+  const noOf = (pid: string) => {
+    const s = seatOfPid(pid);
+    return s ? `${s.seatNo}号` : '';
+  };
   const others = ctx.seats.filter((s) => s.seatId !== ctx.mySeat);
   const out: MemoryChip[] = [];
   for (const k of knowledge) {
-    const flag = mayHaveChanged(k, ctx.schedule);
+    const later = laterSwapPhases(k, ctx.schedule);
+    /** 中央席只会被之后的酒鬼换走。 */
+    const centerNote = later.includes('PHASE_DRUNK') ? '之后还有酒鬼行动，酒鬼可能与中央席盲换。' : '';
     switch (k.kind) {
       case 'WOLF_ALLIES': {
         const allies = wolfAlliesOf(k, ctx, others);
-        const tip = allies.length > 0 ? `狼同伴：${allies.map(nameOf).join('、')}` : '已与狼同伴互认';
-        out.push({ key: k.id, kind: 'allies', role: 'WEREWOLF', allies: [...allies], tip });
+        out.push({
+          key: k.id,
+          kind: 'allies',
+          role: 'WEREWOLF',
+          allies: [...allies],
+          label: allies.length > 0 ? `狼同伴·${allies.map(noOf).join('、')}` : '狼同伴·已互认',
+          title: '狼同伴互认',
+          tip: allies.length > 0 ? `狼同伴：${allies.map(nameOf).join('、')}` : '已与狼同伴互认',
+          hint: `你们开局同为狼人阵营：白天互相掩护，别把同伴投出局。${sentence(laterNote(later, '他们手里的身份'))}`,
+        });
         break;
       }
       case 'MINION_WOLVES': {
         const wolves = namedPlayersIn(k.summaryZh, others);
         const none = k.summaryZh.indexOf('「') < 0;
-        const tip = wolves.length > 0 ? `在场狼人：${wolves.map(nameOf).join('、')}` : none ? '场上没有狼人：狼人都在中央席' : '已看过在场狼人';
-        out.push({ key: k.id, kind: 'allies', role: 'WEREWOLF', allies: wolves, tip });
+        out.push({
+          key: k.id,
+          kind: 'allies',
+          role: 'WEREWOLF',
+          allies: wolves,
+          label: wolves.length > 0 ? `看到狼·${wolves.map(noOf).join('、')}` : none ? '无狼在场' : '已看过狼人',
+          title: '爪牙看到的狼人',
+          tip: wolves.length > 0 ? `在场狼人：${wolves.map(nameOf).join('、')}` : none ? '场上没有狼人：狼人都在中央席' : '已看过在场狼人',
+          hint: none
+            ? '狼人都在中央席：只要有其他人出局而你存活，你就独自获胜。'
+            : `狼人不知道你是爪牙；你出局不影响狼人获胜，可以替狼人吸引票数。${sentence(laterNote(later, '他们手里的身份'))}`,
+        });
         break;
       }
       case 'MASON_ALLIES': {
         const masons = namedPlayersIn(k.summaryZh, others);
         const none = k.summaryZh.indexOf('「') < 0;
-        const tip = masons.length > 0 ? `守夜人同伴：${masons.map(nameOf).join('、')}` : none ? '另一名守夜人在中央席，你是唯一守夜人' : '已与守夜人同伴互认';
-        out.push({ key: k.id, kind: 'allies', role: 'MASON', allies: masons, tip });
+        out.push({
+          key: k.id,
+          kind: 'allies',
+          role: 'MASON',
+          allies: masons,
+          label: masons.length > 0 ? `守夜人同伴·${masons.map(noOf).join('、')}` : none ? '同伴在中央' : '已互认同伴',
+          title: '守夜人互认',
+          tip: masons.length > 0 ? `守夜人同伴：${masons.map(nameOf).join('、')}` : none ? '另一名守夜人在中央席，你是唯一守夜人' : '已与守夜人同伴互认',
+          hint: none ? '另一名守夜人在中央席，场上只有你一名守夜人。' : `你们开局都是守夜人（好人阵营），可以互相作证。${sentence(laterNote(later, '他手里的身份'))}`,
+        });
         break;
       }
       case 'LONE_WOLF_PEEK':
       case 'SEER_PLAYER_PEEK':
       case 'SEER_CENTER_PEEK':
       case 'INSOMNIAC_PEEK': {
-        const change = flag && k.kind !== 'INSOMNIAC_PEEK' && k.observedCards.some((c) => isPlayerSeatId(c.seatId));
+        const change = k.kind !== 'INSOMNIAC_PEEK' && k.observedCards.some((c) => seatMayChange(c.seatId, k, ctx.schedule));
+        const roleList = k.observedCards.map((c) => roleName(c.roleId)).join('、');
+        const now = k.observedCards[0]?.roleId;
+        const label =
+          k.kind === 'LONE_WOLF_PEEK'
+            ? `孤狼偷看·${roleList}`
+            : k.kind === 'SEER_PLAYER_PEEK'
+              ? `查验·${k.observedCards.map((c) => `${no(c.seatId)}${roleName(c.roleId)}`).join('、')}`
+              : k.kind === 'SEER_CENTER_PEEK'
+                ? `中央·${roleList}`
+                : now === 'INSOMNIAC'
+                  ? '醒来·仍是失眠者'
+                  : `醒来·变成${roleList}`;
+        const hint =
+          k.kind === 'LONE_WOLF_PEEK'
+            ? `场上只有你一名狼人；这个身份当时在中央席，不在任何玩家手里。${centerNote}`
+            : k.kind === 'SEER_PLAYER_PEEK'
+              ? change
+                ? sentence(laterNote(later, '这名玩家手里的身份'))
+                : '之后没有换位回合，这就是他天亮时的身份。'
+              : k.kind === 'SEER_CENTER_PEEK'
+                ? `中央席的身份不在任何玩家手里，不能被投票。${centerNote}`
+                : '失眠者最后醒来，看到的就是你天亮时的最终身份，按它所属的阵营结算。';
         out.push({
           key: k.id,
           kind: 'seen',
           seats: k.observedCards.map((c) => c.seatId),
           roles: k.observedCards.map((c) => c.roleId),
           mayChange: change,
+          label,
+          title: PEEK_TITLE[k.kind],
           tip:
             k.kind === 'INSOMNIAC_PEEK'
               ? `天亮前查看：你现在是${k.observedCards.map((c) => roleName(c.roleId)).join('')}`
               : k.observedCards.map((c) => `${name(c.seatId)}是${roleName(c.roleId)}`).join('，') + (change ? LATER : ''),
+          hint,
         });
         break;
       }
       case 'ROBBER_SWAP': {
         const got = k.observedCards[0];
         const from = k.swappedSeats?.[1] ?? null;
+        const mine = mySeatLaterSwaps(k, ctx);
         if (got) {
           out.push({
             key: k.id,
             kind: 'robbed',
             from,
             got: got.roleId,
-            mayChange: flag,
-            tip: `${from ? `从${name(from)}` : ''}窃得${roleName(got.roleId)}${flag ? LATER : ''}`,
+            mayChange: mine.length > 0,
+            label: `强盗换位·得${roleName(got.roleId)}`,
+            title: '强盗换位',
+            tip: `${from ? `从${name(from)}` : ''}窃得${roleName(got.roleId)}${mine.length > 0 ? LATER : ''}`,
+            hint: `你现在按「${roleName(got.roleId)}」所属的${ROLE_DICTIONARY[got.roleId].teamNameZh}结算${from ? `，${seatFullLabel(from, ctx.seats)}拿着你换出的强盗` : ''}。${sentence(laterNote(mine, '你手里的身份'))}`,
           });
         }
         break;
@@ -530,20 +655,171 @@ export function chipsFrom(knowledge: readonly KnowledgeRecord[], ctx: MemoryCont
       case 'TROUBLEMAKER_SWAP':
         if (k.swappedSeats) {
           const [a, b] = k.swappedSeats;
-          out.push({ key: k.id, kind: 'troubled', a, b, tip: `调换了${name(a)}和${name(b)}的身份，未见内容` });
+          out.push({
+            key: k.id,
+            kind: 'troubled',
+            a,
+            b,
+            label: `已互换·${no(a)}↔${no(b)}`,
+            title: '捣蛋鬼互换',
+            tip: `调换了${name(a)}和${name(b)}的身份，未见内容`,
+            hint: '你自己的身份不变；被互换的两人不知道自己被换了，现在各自拿着对方的身份。',
+          });
         }
         break;
       case 'DRUNK_SWAP': {
         const center = k.swappedSeats?.find(isCenterSeatId);
-        if (center) out.push({ key: k.id, kind: 'drunk', center, tip: `与${name(center)}盲换了身份，新身份未知` });
+        if (center) {
+          out.push({
+            key: k.id,
+            kind: 'drunk',
+            center,
+            label: `盲换·${CENTER_LABEL[center]}`,
+            title: '酒鬼盲换',
+            tip: `与${name(center)}盲换了身份，新身份未知`,
+            hint: `你按换来的新身份结算，但看不到它是什么；${CENTER_LABEL[center]}现在放着你换出的酒鬼。`,
+          });
+        }
         break;
       }
       case 'SKIPPED':
-        out.push({ key: k.id, kind: 'skipped', tip: '本回合你选择了跳过' });
+        out.push({ key: k.id, kind: 'skipped', label: '已跳过', title: '本回合跳过', tip: '本回合你选择了跳过', hint: '你没有使用本回合的技能。' });
         break;
     }
   }
   return out;
+}
+
+// ------------------------------------------------------------------ 我的身份焦点
+
+export type FocusKind = 'steady' | 'robbed' | 'troubled' | 'drunk' | 'insomniac';
+
+/** 焦点条：初始身份与本人目前掌握的变动线索。 */
+export interface IdentityFocus {
+  readonly kind: FocusKind;
+  readonly initial: RoleId;
+  /** 本人目前已知手里的身份：没有变动线索时等于初始身份；酒鬼盲换后未知为 null。 */
+  readonly current: RoleId | null;
+  /** 有确切线索表明本人手里的身份已经变了。 */
+  readonly changed: boolean;
+  /** 整句状态（无障碍标签与单测用）。 */
+  readonly statusZh: string;
+  /** 换位对象：强盗换来的席位、捣蛋鬼互换的「2号 ↔ 3号」、酒鬼换走的中央席。 */
+  readonly swapZh: string | null;
+  /** 补充提醒（之后可能又被换走 / 自己没变 / 新身份未知 / 这就是终态）：焦点条上显示为可点的提醒徽标。 */
+  readonly note: FocusNote | null;
+}
+
+export interface FocusNote {
+  /** 徽标短词。 */
+  readonly label: string;
+  /** 点开后的完整提醒。 */
+  readonly text: string;
+  /** 需要警惕（身份可能又被换走 / 新身份未知）。 */
+  readonly warn: boolean;
+}
+
+/**
+ * 只依据本人自己的夜晚记录推出「我现在是谁」：强盗换来的身份、酒鬼盲换（未知）、失眠者醒来看到的终态；
+ * 捣蛋鬼只改别人。没有线索时明确写「暂无本人变动线索」，不猜测别人是否换过你。
+ */
+export function identityFocusOf(myInitialRole: RoleId, knowledge: readonly KnowledgeRecord[], ctx: MemoryContext): IdentityFocus {
+  const init = roleName(myInitialRole);
+  let focus: IdentityFocus = {
+    kind: 'steady',
+    initial: myInitialRole,
+    current: myInitialRole,
+    changed: false,
+    statusZh: `暂无本人变动线索，按「${init}」身份推理`,
+    swapZh: null,
+    note: null,
+  };
+  for (const k of knowledge) {
+    switch (k.kind) {
+      case 'ROBBER_SWAP': {
+        const got = k.observedCards[0]?.roleId;
+        if (!got) break;
+        const from = k.swappedSeats?.[1];
+        focus = {
+          kind: 'robbed',
+          initial: myInitialRole,
+          current: got,
+          changed: true,
+          statusZh: `初始：${init} → 现持：${roleName(got)}`,
+          swapZh: from ? seatFullLabel(from, ctx.seats) : null,
+          note: robbedNote(laterNote(mySeatLaterSwaps(k, ctx), '手里的身份')),
+        };
+        break;
+      }
+      case 'TROUBLEMAKER_SWAP': {
+        const pair = k.swappedSeats;
+        if (!pair) break;
+        const swap = `${seatNoLabel(pair[0], ctx.seats)} ↔ ${seatNoLabel(pair[1], ctx.seats)}`;
+        focus = { ...focus, kind: 'troubled', statusZh: `初始：${init} · 已互换 ${swap}`, swapZh: swap, note: { label: '自己未变', text: '捣蛋鬼只交换别人的身份，你自己的身份没有因此改变。', warn: false } };
+        break;
+      }
+      case 'DRUNK_SWAP': {
+        const center = k.swappedSeats?.find(isCenterSeatId);
+        if (!center) break;
+        focus = {
+          kind: 'drunk',
+          initial: myInitialRole,
+          current: null,
+          changed: true,
+          statusZh: `初始：${init} → 已与${CENTER_LABEL[center]}换位（新身份未知）`,
+          swapZh: CENTER_LABEL[center],
+          note: { label: '新身份未知', text: '你按换来的新身份结算，但看不到它是什么；可以从别人的发言里推断。', warn: true },
+        };
+        break;
+      }
+      case 'INSOMNIAC_PEEK': {
+        const now = k.observedCards[0]?.roleId;
+        if (!now) break;
+        const same = now === myInitialRole;
+        focus = {
+          kind: 'insomniac',
+          initial: myInitialRole,
+          current: now,
+          changed: !same,
+          statusZh: `初始：${init} → 终态：${same ? `仍是${init}` : roleName(now)}`,
+          swapZh: null,
+          note: { label: '这是终态', text: '失眠者在所有换位之后最后醒来，看到的就是你天亮时的最终身份。', warn: false },
+        };
+        break;
+      }
+      default:
+        break;
+    }
+  }
+  return focus;
+}
+
+function robbedNote(later: string): FocusNote | null {
+  return later ? { label: '可能又被换', text: later, warn: true } : null;
+}
+
+// ------------------------------------------------------------------ 席位名签
+
+/** 席位 / 中央席下方的中文名签：只写名字、结算时「未变」、或「初始 → 现在」（现在未知为 null）。 */
+export type RoleCaption =
+  | { readonly kind: 'role'; readonly role: RoleId }
+  | { readonly kind: 'kept'; readonly role: RoleId }
+  | { readonly kind: 'changed'; readonly from: RoleId; readonly to: RoleId | null };
+
+export function captionText(c: RoleCaption): string {
+  switch (c.kind) {
+    case 'role':
+      return roleName(c.role);
+    case 'kept':
+      return `${roleName(c.role)}（未变）`;
+    case 'changed':
+      return `${roleName(c.from)} → ${c.to ? roleName(c.to) : '？'}`;
+  }
+}
+
+/** 本人席位名签：有确切变动线索时写「初始 → 现在」，否则只写初始身份。 */
+export function focusCaption(f: IdentityFocus): RoleCaption {
+  return f.changed ? { kind: 'changed', from: f.initial, to: f.current } : { kind: 'role', role: f.initial };
 }
 
 // ------------------------------------------------------------------ 结算真相
@@ -643,6 +919,98 @@ export function revealFrom(snapshot: WerewolfSnapshot, seats: readonly SeatInfo[
 /** 结算票数：每个席位收到的票（投票人身份色）。 */
 export function votersOf(reveal: RevealView, seats: readonly SeatInfo[], target: SeatId): string[] {
   return seats.filter((s) => reveal.votes[s.seatId] === target).map((s) => s.color);
+}
+
+/** 结算名签：初始与最终相同写「X（未变）」，不同写「初始 → 最终」。 */
+export function revealCaption(reveal: RevealView, seat: SeatId): RoleCaption | null {
+  const from: RoleId | undefined = reveal.initialRole[seat];
+  const to: RoleId | undefined = reveal.currentRole[seat];
+  if (!from || !to) return null;
+  return from === to ? { kind: 'kept', role: to } : { kind: 'changed', from, to };
+}
+
+/** 带圈序号 ①–⑳（步骤条用），更大的数退回「(21)」。 */
+export function circled(n: number): string {
+  return n >= 1 && n <= 20 ? String.fromCodePoint(0x2460 + n - 1) : `(${n})`;
+}
+
+/** 结算因果链的一步：夜里的换位按发生顺序在前，猎人连带出局在后。 */
+export interface ResolutionStep {
+  readonly key: string;
+  /** 1 起的步骤号。 */
+  readonly order: number;
+  /** 执行这一步的身份（强盗 / 捣蛋鬼 / 酒鬼 / 猎人）。 */
+  readonly role: RoleId;
+  /** 徽标短词：「强盗·1号⇄2号」「猎人·1号带走2号」。 */
+  readonly label: string;
+  readonly title: string;
+  /** 谁把谁换成了谁。 */
+  readonly detail: string;
+}
+
+const SWAP_VERB: Record<RevealSwap['byRole'], string> = { ROBBER: '换位', TROUBLEMAKER: '互换', DRUNK: '盲换' };
+
+/**
+ * 按服务端换位记录从初始身份逐步重放，写出每一步之后两席各拿到了什么身份；
+ * 猎人连带出局接在换位之后继续编号。
+ */
+export function resolutionSteps(reveal: RevealView, seats: readonly SeatInfo[]): ResolutionStep[] {
+  const board: Partial<Record<SeatId, RoleId>> = { ...reveal.initialRole };
+  const no = (s: SeatId) => seatNoLabel(s, seats);
+  const full = (s: SeatId) => seatFullLabel(s, seats);
+  const actor = (pid: string) => {
+    const s = seats.find((x) => x.playerId === pid);
+    return s ? `${s.seatNo}号${s.name}` : '一名玩家';
+  };
+  const steps: ResolutionStep[] = [];
+  for (const sw of reveal.swaps) {
+    const ra = board[sw.a];
+    const rb = board[sw.b];
+    let result = '';
+    if (ra && rb) {
+      board[sw.a] = rb;
+      board[sw.b] = ra;
+      result = `${full(sw.a)}拿到「${roleName(rb)}」，${full(sw.b)}拿到「${roleName(ra)}」。`;
+    }
+    const order = steps.length + 1;
+    steps.push({
+      key: `swap-${sw.order}`,
+      order,
+      role: sw.byRole,
+      label: `${roleName(sw.byRole)}·${no(sw.a)}⇄${no(sw.b)}`,
+      title: `第 ${order} 步 · ${roleName(sw.byRole)}${SWAP_VERB[sw.byRole]}`,
+      detail: `${actor(sw.byPlayerId)}以${roleName(sw.byRole)}身份把${full(sw.a)}与${full(sw.b)}的身份互换：${result}`,
+    });
+  }
+  for (const h of reveal.hunterShots) {
+    const order = steps.length + 1;
+    steps.push({
+      key: `hunter-${h.order}`,
+      order,
+      role: 'HUNTER',
+      label: `猎人·${no(h.hunter)}带走${no(h.target)}`,
+      title: `第 ${order} 步 · 猎人连带出局`,
+      detail: `${full(h.hunter)}最终身份是猎人并出局，他投票的${full(h.target)}随之出局。`,
+    });
+  }
+  return steps;
+}
+
+/** 结算总览：每个玩家席「初始 → 最终 · 存活 / 出局 · 胜 / 负」，再列三个中央席。 */
+export function revealOverview(reveal: RevealView, seats: readonly SeatInfo[]): string[] {
+  const rows: string[] = [];
+  for (const s of seats) {
+    const c = revealCaption(reveal, s.seatId);
+    if (!c) continue;
+    const dead = reveal.deadSeats.includes(s.seatId);
+    const won = s.playerId !== null && reveal.winnerPlayerIds.has(s.playerId);
+    rows.push(`${s.seatNo}号${s.name}：${captionText(c)} · ${dead ? '出局' : '存活'} · ${won ? '胜' : '负'}`);
+  }
+  for (const c of CENTER_SEAT_IDS) {
+    const cap = revealCaption(reveal, c);
+    if (cap) rows.push(`${CENTER_LABEL[c]}：${captionText(cap)}`);
+  }
+  return rows;
 }
 
 // ------------------------------------------------------------------ 新增夜晚记录 → 揭示动画

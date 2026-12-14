@@ -1,6 +1,7 @@
 // 插件：经典多夜狼人杀（6–12 人）。血月观象台圆台：6–12 个圆形席位环绕台心星盘，
 // 黑夜狼人袭击 / 守卫守护 / 预言家查验 / 女巫用药，首日警长竞选，天亮公布、猎人开枪、警徽移交、
 // 白天发言与公投（含平票对决），出局亡灵观战，终局复盘——全部由服务端 ClassicWerewolfSnapshot 驱动。
+// 对局中阶段条下方是「我的身份焦点条」（身份 / 阵营 / 存活 / 私密信息，点开看说明）；席位角标都是可点的中文短词。
 import * as Dialog from '@radix-ui/react-dialog';
 import {
   CLASSIC_ROLE_DICTIONARY,
@@ -18,11 +19,11 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  Eye,
   Flag,
   FlaskConical,
   Ghost,
   Hourglass,
-  Lock,
   Moon,
   RotateCcw,
   ScrollText,
@@ -31,7 +32,6 @@ import {
   SlidersHorizontal,
   Star,
   Sun,
-  Swords,
   Trophy,
   Vote,
   X,
@@ -39,11 +39,13 @@ import {
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AstrolabeBackdrop } from '../../components/AstrolabeBackdrop';
 import { DeckConfigSheet, type DeckPreset, type DeckRoleOption } from '../../components/DeckConfigSheet';
+import { BadgeItem, BadgeRow, FocusShell } from '../../components/FocusBar';
+import { ExplainBadge, InfoPopover, type InfoTone } from '../../components/InfoPopover';
 import { GoldButton, LobbyReadyStart } from '../../components/LobbyControls';
 import { MemberSeat, RingSeatAnchor } from '../../components/MemberSeat';
 import { PhaseTimerBar } from '../../components/PhaseTimerBar';
 import type { SeatVoice } from '../../components/SeatMarks';
-import { GAME_GUIDES } from '../../lib/game-guides';
+import { guideRoleOf } from '../../lib/game-guides';
 import { placeRing } from '../../lib/geometry';
 import { mergeById } from '../../lib/merge-by-id';
 import { computePhaseClock, useServerNow } from '../../lib/time';
@@ -51,10 +53,12 @@ import { useElementSize } from '../../lib/use-element-size';
 import { cn } from '../../lib/utils';
 import { presentServerText } from '../../net/server-text';
 import type { GameStageProps } from '../types';
+import { RoleNameTag, tagFontFor } from '../werewolf/RoleToken';
 import { ClassicRoleToken } from './ClassicRoleToken';
 import {
   categoryZh,
   classicActionFor,
+  classicFocusView,
   classicRoleName,
   isGhost,
   layoutClassicSeats,
@@ -71,6 +75,8 @@ import {
   wolfIntents,
   type ClassicAction,
   type ClassicCamp,
+  type ClassicFocusFact,
+  type ClassicFocusView,
   type ClassicSeat,
   type PhaseHeadline,
 } from './view-model';
@@ -78,16 +84,16 @@ import {
 const WOLF_CHAT_MAX = 200;
 /** 台心星盘的最小直径；圆环内径放不下时整块隐藏，台心信息由顶部状态条与底栏提示承担。 */
 const MIN_CENTER_DISC = 96;
+/** 本人身份名签一行的高度（与一夜议事台的 CAPTION_RESERVE 一致）。 */
+const CAPTION_RESERVE = 24;
 
 // ------------------------------------------------------------------ 身份池配置（复用通用 DeckConfigSheet）
-
-const CLASSIC_SKILL = new Map(GAME_GUIDES['classic-werewolf'].roles.map((r) => [r.id, r.skill]));
 
 const ROLE_OPTIONS: readonly DeckRoleOption<ClassicRoleId>[] = CLASSIC_ROLE_IDS.map((r) => ({
   id: r,
   name: CLASSIC_ROLE_DICTIONARY[r].nameZh,
   campLabel: categoryZh(r),
-  skill: CLASSIC_SKILL.get(r) ?? '',
+  skill: guideRoleOf('classic-werewolf', r)?.skill ?? '',
   maxCopies: CLASSIC_ROLE_DICTIONARY[r].maxCopies,
   token: <ClassicRoleToken role={r} size={36} />,
 }));
@@ -102,6 +108,7 @@ const PRESETS: readonly DeckPreset<ClassicRoleId>[] = [6, 7, 8, 9, 10, 11, 12].f
 export function ClassicWerewolfStage({ snapshot: s, room, client, voice, clockOffsetMs, busy, footerDock }: GameStageProps<ClassicWerewolfSnapshot>) {
   const seats = useMemo(() => layoutClassicSeats(s, room), [s, room]);
   const action = useMemo(() => classicActionFor(s), [s]);
+  const focus = useMemo(() => classicFocusView(s), [s]);
   const headline = phaseHeadline(s);
   const ghost = isGhost(s);
   const isHost = room.hostPlayerId === s.myPlayerId;
@@ -179,6 +186,8 @@ export function ClassicWerewolfStage({ snapshot: s, room, client, voice, clockOf
     <div className="relative flex h-full min-h-0 flex-col">
       <PhaseBar s={s} headline={headline} clock={clock} onTimeline={() => setTimelineOpen(true)} />
 
+      {focus && s.phase !== 'LOBBY' && s.phase !== 'GAME_OVER' && <ClassicIdentityFocus focus={focus} />}
+
       {ghost && (
         <div data-testid="classic-ghost-banner" className="flex shrink-0 items-center gap-2 border-b bg-[#262a33]/95 px-3 py-1.5 text-[12px] text-ivory-200/85 md:px-5">
           <Ghost className="size-4 shrink-0 text-ivory-200/70" />
@@ -207,7 +216,6 @@ export function ClassicWerewolfStage({ snapshot: s, room, client, voice, clockOf
 
       <footer className="relative z-30 shrink-0 border-t bg-base-950/95 px-3 pb-[max(8px,env(safe-area-inset-bottom))] pt-2 md:px-5 md:py-3">
         <div className="mx-auto flex max-w-[980px] flex-col gap-2">
-          <PrivateStrip s={s} seats={seats} />
           {s.phase === 'NIGHT' && s.myRole === 'WEREWOLF' && s.myAlive && roundId && (
             <WolfChatBox s={s} seats={seats} messages={wolfChat} busy={busy} onSend={(content) => inRound('wolf_chat', { content })} />
           )}
@@ -376,6 +384,81 @@ function PhaseBar({
   );
 }
 
+// ------------------------------------------------------------------ 我的身份焦点条
+
+const CAMP_TONE: Record<ClassicCamp, InfoTone> = { WEREWOLF: 'wolf', GOOD: 'good' };
+const WIN_RULE: Record<ClassicCamp, string> = {
+  WEREWOLF: '狼人阵营：杀光所有神职、或杀光所有平民、或存活狼人数不少于存活好人数时获胜。',
+  GOOD: '好人阵营：所有狼人出局时获胜。',
+};
+const FACT_GLYPH: Record<ClassicFocusFact['kind'], ReactNode> = {
+  sheriff: <Star className="size-3.5 fill-current" />,
+  ally: <ClassicRoleToken role="WEREWOLF" size={16} />,
+  check: <Eye className="size-3.5" />,
+  antidote: <FlaskConical className="size-3.5" />,
+  poison: <FlaskConical className="size-3.5" />,
+  guard: <Shield className="size-3.5" />,
+};
+
+/** 对局中贴在阶段条下方：本人身份（点开看技能与胜负条件）、阵营、存活状态、关键私密信息。 */
+function ClassicIdentityFocus({ focus }: { focus: ClassicFocusView }) {
+  const guide = guideRoleOf('classic-werewolf', focus.role);
+  const tone = CAMP_TONE[focus.camp];
+  return (
+    <FocusShell testId="classic-identity-focus">
+      <div className="flex min-w-0 items-center gap-2.5 md:flex-1">
+        <InfoPopover
+          title={focus.roleName}
+          tag={focus.campZh}
+          tone={tone}
+          icon={<ClassicRoleToken role={focus.role} size={34} />}
+          body={guide?.skill}
+          points={[`当前状态：${focus.statusZh}`, `关键信息：${focus.summary}`, WIN_RULE[focus.camp]]}
+          side="bottom"
+          align="start"
+        >
+          <button
+            type="button"
+            data-testid="classic-my-role"
+            data-role={focus.role}
+            aria-label={`我的身份：${focus.roleName}（${focus.campZh}），点击查看说明`}
+            className="relative grid size-11 shrink-0 place-items-center rounded-full transition active:scale-95"
+          >
+            <ClassicRoleToken role={focus.role} size={40} showLabel className={cn(!focus.alive && 'grayscale-[0.6]')} />
+          </button>
+        </InfoPopover>
+        <div className="min-w-0 flex-1 leading-tight">
+          <div className="flex min-w-0 items-center gap-1.5 text-[11.5px] text-ivory-200/75">
+            <span className="min-w-0 truncate">
+              我的身份：<span className="font-bold text-ivory-50">{focus.roleName}</span>（{focus.campZh}）
+            </span>
+            <span
+              className={cn(
+                'shrink-0 rounded-full px-1.5 py-px text-[10.5px] font-bold ring-1',
+                focus.alive ? 'bg-speak/15 text-speak ring-speak/50' : 'bg-base-950/60 text-ivory-200/70 ring-ivory-200/25',
+              )}
+            >
+              {focus.alive ? '存活' : '已出局'}
+            </span>
+          </div>
+          <div className="truncate text-[13.5px] font-bold text-ivory-50" title={focus.summary}>
+            {focus.summary}
+          </div>
+        </div>
+      </div>
+      {focus.facts.length > 0 && (
+        <BadgeRow label="我的私密信息">
+          {focus.facts.map((f) => (
+            <BadgeItem key={f.key}>
+              <ExplainBadge label={f.label} glyph={FACT_GLYPH[f.kind]} tone={f.tone} title={f.title} tag={f.kind === 'sheriff' ? '全员可见' : '仅你可见'} body={f.detail} />
+            </BadgeItem>
+          ))}
+        </BadgeRow>
+      )}
+    </FocusShell>
+  );
+}
+
 // ------------------------------------------------------------------ 圆台
 
 function ClassicRing({
@@ -399,6 +482,8 @@ function ClassicRing({
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const size = useElementSize(ref);
+  // 对局中本人席位在圆盘与名字之间多一行身份名签：圆环为它预留高度
+  const myRole = s.phase === 'LOBBY' ? null : s.myRole;
   const ring = useMemo(
     () =>
       placeRing(
@@ -406,9 +491,9 @@ function ClassicRing({
         size.h,
         seats.map((x) => x.slot),
         seats.map((x) => x.isMe),
-        { label: 30 },
+        { label: 30 + (myRole ? CAPTION_RESERVE : 0) },
       ),
-    [size.w, size.h, seats],
+    [size.w, size.h, seats, myRole],
   );
   const measured = size.w > 0 && size.h > 0;
   // 台心直径按圆环真实内径计算（不设硬下限）；内径过小（如 390×664 竖屏）时不画台心，避免盖住上下席位
@@ -446,7 +531,10 @@ function ClassicRing({
               voiceMutedByUser: false,
               colorIndex: 0,
             };
-            const wolvesHere = intents.get(pid) ?? [];
+            const wolvesHere = (intents.get(pid) ?? []).map((id) => {
+              const w = seats.find((x) => x.playerId === id);
+              return w ? `${w.seatNo}号${w.isMe ? '（你）' : ''}` : '';
+            });
             const ally = s.wolfAllyIds.includes(pid);
             const camp = marks.get(pid);
             return (
@@ -464,12 +552,13 @@ function ClassicRing({
                   aimable={targetable && aim !== pid}
                   selected={aim === pid || chosen(pid)}
                   testId={`classic-seat-${seat.seatNo}`}
-                  ariaLabel={`${seat.seatNo} 号${seat.nickname}${seat.isMe ? '（你）' : ''}${dead ? '，已出局' : ''}${targetable ? '，可选择' : ''}`}
+                  ariaLabel={`${seat.seatNo} 号${seat.nickname}${seat.isMe ? `（你${myRole ? `，${classicRoleName(myRole)}` : ''}）` : ''}${dead ? '，已出局' : ''}${targetable ? '，可选择' : ''}`}
                   onClick={targetable ? () => onSeat(pid) : undefined}
                   face={seat.isMe && s.myRole ? <ClassicRoleToken role={s.myRole} size={place.diameter} className="size-full" /> : undefined}
+                  faceCaption={seat.isMe && myRole ? <MyRoleCaption role={myRole} maxWidth={place.labelWidth} /> : undefined}
                   crest={<SeatCrest s={s} seat={seat} />}
                   badge={<SeatBadge s={s} seat={seat} wolves={wolvesHere} />}
-                  mark={ally || camp ? <SeatMark ally={ally} camp={camp ?? null} /> : undefined}
+                  mark={ally || camp ? <SeatMark seat={seat} ally={ally} camp={camp ?? null} /> : undefined}
                 />
               </RingSeatAnchor>
             );
@@ -480,36 +569,74 @@ function ClassicRing({
   );
 }
 
+/** 本人席位圆盘下的中文身份名签（圆盘本身已换成身份纹章）。 */
+function MyRoleCaption({ role, maxWidth }: { role: ClassicRoleId; maxWidth: number }) {
+  const name = classicRoleName(role);
+  return (
+    <RoleNameTag fontPx={tagFontFor(name, maxWidth)} style={{ maxWidth }}>
+      {name}
+    </RoleNameTag>
+  );
+}
+
+// 席位边缘角标：实心短词（警长 / 上警 / 对决 / 狼友 / 验狼 …），是席位按钮的兄弟节点，点开即看说明。
+
 function SeatCrest({ s, seat }: { s: ClassicWerewolfSnapshot; seat: ClassicSeat }) {
   if (seat.isSheriff) {
     return (
-      <span title="警长（计 1.5 票）" className="grid size-[20px] place-items-center rounded-full bg-gold text-base-950 ring-2 ring-base-950">
-        <Star className="size-3 fill-current" />
-      </span>
+      <ExplainBadge
+        variant="rim"
+        tone="gold"
+        label="警长"
+        title={`${seat.seatNo}号是警长`}
+        body="放逐投票时警长的一票计 1.5 票；警长出局时可以把警徽移交给一名存活玩家，或撕毁警徽。"
+      />
     );
   }
   if (s.phase === 'SHERIFF_ELECTION' && s.sheriffCandidateIds.includes(seat.playerId)) {
     return (
-      <span title="上警候选人" className="grid size-[20px] place-items-center rounded-full bg-amber text-base-950 ring-2 ring-base-950">
-        <Flag className="size-3" strokeWidth={2.6} />
-      </span>
+      <ExplainBadge
+        variant="rim"
+        tone="amber"
+        label="上警"
+        title="警长候选人"
+        body={`${seat.seatNo}号报名竞选警长。没上警的玩家投票，得票最高者当选；只有一人上警时直接当选，平票则警徽流失。`}
+      />
     );
   }
   if (s.phase === 'PK_VOTE' && s.pkCandidateIds.includes(seat.playerId)) {
     return (
-      <span title="平票对决" className="grid size-[20px] place-items-center rounded-full bg-bad text-ivory-50 ring-2 ring-base-950">
-        <Swords className="size-3" strokeWidth={2.6} />
-      </span>
+      <ExplainBadge
+        variant="rim"
+        tone="blood"
+        label="对决"
+        title="平票对决"
+        body={`${seat.seatNo}号在放逐投票中平票。对决的玩家本轮不能投票，其余存活玩家只在平票者中再投一次；再平则当天无人出局。`}
+      />
     );
   }
   return null;
 }
 
 /** 左下角私密印记：狼同伴（只有狼人可见）优先，其次是预言家的查验结果。 */
-function SeatMark({ ally, camp }: { ally: boolean; camp: ClassicCamp | null }) {
-  if (ally) return <MiniMark tone="wolf" text="狼" title="狼同伴" />;
-  if (camp === 'WEREWOLF') return <MiniMark tone="wolf" text="狼" title="查验：狼人" />;
-  if (camp === 'GOOD') return <MiniMark tone="good" text="好" title="查验：好人" />;
+function SeatMark({ seat, ally, camp }: { seat: ClassicSeat; ally: boolean; camp: ClassicCamp | null }) {
+  const who = `${seat.seatNo}号「${seat.nickname}」`;
+  if (ally) {
+    return <ExplainBadge variant="rim" tone="wolf" label="狼友" title="狼同伴" tag="仅你可见" body={`${who}是你的狼同伴，夜里一起商量袭击目标。只有狼人能看到这个标记。`} />;
+  }
+  if (camp) {
+    const wolf = camp === 'WEREWOLF';
+    return (
+      <ExplainBadge
+        variant="rim"
+        tone={wolf ? 'wolf' : 'good'}
+        label={wolf ? '验狼' : '验好'}
+        title={`查验结果：${wolf ? '狼人' : '好人'}`}
+        tag="仅你可见"
+        body={wolf ? `你查验过${who}：属于狼人阵营。` : `你查验过${who}：不是狼人（神职或平民）。`}
+      />
+    );
+  }
   return null;
 }
 
@@ -517,40 +644,34 @@ function SeatBadge({ s, seat, wolves }: { s: ClassicWerewolfSnapshot; seat: Clas
   const pid = seat.playerId;
   if (s.phase === 'NIGHT' && wolves.length > 0) {
     return (
-      <span title={`${wolves.length} 名狼人选择袭击`} className="tabular grid h-[20px] min-w-[20px] place-items-center rounded-full bg-[#8e2f22] px-1 font-mono text-[10px] font-bold text-[#f3dcb0] ring-2 ring-base-950">
-        {wolves.length}
-      </span>
+      <ExplainBadge
+        variant="rim"
+        tone="blood"
+        label={`${wolves.length}狼`}
+        title="狼队意向"
+        tag="仅狼人可见"
+        body={`${wolves.join('、')}选择今晚袭击${seat.seatNo}号「${seat.nickname}」。得票最多的目标会被袭击（并列时随机），可以在狼队私聊里商量后改选。`}
+      />
     );
   }
   const locked =
     ((s.phase === 'DAY_VOTE' || s.phase === 'PK_VOTE') && s.votedPlayerIds.includes(pid)) ||
     (s.phase === 'SHERIFF_ELECTION' && s.sheriffStep === 'VOTE' && s.sheriffVotedPlayerIds.includes(pid));
   if (locked) {
-    return (
-      <span title="已投票" className="grid size-[20px] place-items-center rounded-full bg-[#8e2f22] text-[#f3dcb0] ring-2 ring-base-950">
-        <Lock className="size-3" strokeWidth={2.8} />
-      </span>
-    );
+    return <ExplainBadge variant="rim" tone="blood" label="已投" title="已投票" body={`${seat.seatNo}号已经投出本轮的票，结果在全员投完后公布。`} />;
   }
   if (s.phase === 'DAY_DISCUSS' && s.readyToVotePlayerIds.includes(pid)) {
     return (
-      <span title="准备投票" className="grid size-[20px] place-items-center rounded-full bg-gold text-base-950 ring-2 ring-base-950">
-        <Vote className="size-3" strokeWidth={2.5} />
-      </span>
+      <ExplainBadge
+        variant="rim"
+        tone="gold"
+        label="准备"
+        title="准备投票"
+        body={`${seat.seatNo}号觉得讨论够了，准备进入投票。过半存活玩家准备后进入放逐投票。`}
+      />
     );
   }
   return null;
-}
-
-function MiniMark({ tone, text, title }: { tone: 'wolf' | 'good'; text: string; title: string }) {
-  return (
-    <span
-      title={title}
-      className={cn('grid size-[20px] place-items-center rounded-full text-[10px] font-black ring-2 ring-base-950', tone === 'wolf' ? 'bg-[#c4553a] text-ivory-50' : 'bg-[#5b7fc0] text-ivory-50')}
-    >
-      {text}
-    </span>
-  );
 }
 
 // ------------------------------------------------------------------ 台心星盘
@@ -649,64 +770,6 @@ function CenterDisc({
         {note && <p className="line-clamp-4 text-[11px] leading-snug text-ivory-200/80">{note}</p>}
       </div>
     </div>
-  );
-}
-
-// ------------------------------------------------------------------ 底栏：私密信息
-
-function PrivateStrip({ s, seats }: { s: ClassicWerewolfSnapshot; seats: readonly ClassicSeat[] }) {
-  if (!s.myRole) return null;
-  const name = (pid: string | null) => seatName(seats, pid);
-  return (
-    <div className="flex min-w-0 flex-wrap items-center gap-1.5" aria-label="我的私密信息">
-      <span data-testid="classic-my-role" data-role={s.myRole} className="flex h-[30px] shrink-0 items-center gap-1 rounded-full bg-base-950/60 pl-1 pr-2 ring-1 ring-gold/40">
-        <ClassicRoleToken role={s.myRole} size={22} />
-        <span className="text-[11px] text-ivory-100">
-          {classicRoleName(s.myRole)} · {categoryZh(s.myRole)}
-        </span>
-      </span>
-      {s.myRole === 'WEREWOLF' && (
-        <Chip tone="wolf">{s.wolfAllyIds.length > 0 ? `狼同伴：${s.wolfAllyIds.map(name).join('、')}` : '你是唯一的狼人'}</Chip>
-      )}
-      {s.witchInfo && (
-        <>
-          <Chip tone={s.witchInfo.hasAntidote ? 'good' : 'off'}>
-            <FlaskConical className="size-3" />
-            {s.witchInfo.hasAntidote ? '解药可用' : '解药已用'}
-          </Chip>
-          <Chip tone={s.witchInfo.hasPoison ? 'wolf' : 'off'}>
-            <FlaskConical className="size-3" />
-            {s.witchInfo.hasPoison ? '毒药可用' : '毒药已用'}
-          </Chip>
-        </>
-      )}
-      {s.myRole === 'GUARD' && s.guardLastProtectedId && (
-        <Chip tone="good">
-          <Shield className="size-3" />
-          上次守护：{name(s.guardLastProtectedId)}
-        </Chip>
-      )}
-      {s.seerChecks.map((c) => (
-        <Chip key={`${c.nightNumber}-${c.targetPlayerId}`} tone={c.camp === 'WEREWOLF' ? 'wolf' : 'good'}>
-          第 {c.nightNumber} 夜 · {c.targetNickname} · {c.camp === 'WEREWOLF' ? '狼人' : '好人'}
-        </Chip>
-      ))}
-    </div>
-  );
-}
-
-function Chip({ tone, children }: { tone: 'wolf' | 'good' | 'off'; children: ReactNode }) {
-  return (
-    <span
-      className={cn(
-        'flex h-[26px] max-w-full shrink-0 items-center gap-1 truncate rounded-full px-2 text-[11px] ring-1',
-        tone === 'wolf' && 'bg-[#c4553a]/15 text-[#f3c2b4] ring-[#c4553a]/45',
-        tone === 'good' && 'bg-[#5b7fc0]/15 text-[#c9d6f2] ring-[#5b7fc0]/45',
-        tone === 'off' && 'bg-base-950/50 text-ivory-200/50 ring-ivory-200/15',
-      )}
-    >
-      {children}
-    </span>
   );
 }
 
@@ -1035,7 +1098,7 @@ function GameOverReview({ s }: { s: ClassicWerewolfSnapshot }) {
                 className={cn('flex min-w-0 items-center gap-2.5 rounded-xl px-2 py-1.5 ring-1', r.won ? 'bg-gold/10 ring-gold/35' : 'bg-base-950/50 ring-ivory-200/10')}
               >
                 <span className="tabular w-5 shrink-0 text-center font-mono text-[12px] text-ivory-200/60">{r.seatNo}</span>
-                <ClassicRoleToken role={r.roleId} size={34} className={cn(!r.alive && 'grayscale-[0.6]')} />
+                <ClassicRoleToken role={r.roleId} size={38} showLabel className={cn(!r.alive && 'grayscale-[0.6]')} />
                 <div className="min-w-0 flex-1">
                   <div className="flex min-w-0 items-center gap-1.5">
                     <span className="truncate text-[13px] font-semibold text-ivory-50">{r.nickname}</span>

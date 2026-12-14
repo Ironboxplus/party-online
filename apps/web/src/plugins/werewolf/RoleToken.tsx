@@ -5,7 +5,7 @@
 // - 皮匠独立阵营 = 皮革棕外环 + 缝线刻痕；
 // - 神职（经典狼人杀）= 金色双环 + 四芒星点。
 // 各角色靠轮廓区分：狼头 / 爪印 / 提灯 / 眼 / 礼帽面罩 / 小丑帽 / 歪葫芦 / 闹钟弯月 / 针线兽皮 / 弓箭 / 小屋。
-import { useId, type ReactElement, type ReactNode } from "react";
+import { useId, type CSSProperties, type ReactElement, type ReactNode } from "react";
 import { ROLE_DICTIONARY, type RoleId, type Team } from "@online/shared";
 import { cn } from "../../lib/utils";
 
@@ -289,12 +289,67 @@ function Rim({ rim }: { rim: RimKind }) {
   }
 }
 
-/** 圆形纹章底盘：月石圆盘 + 外环纹样，children 为 64×64 画布上的角色图形。 */
-export function RoleDisc({ rim, size = 48, className, children }: { rim: RimKind; size?: number; className?: string; children: ReactNode }) {
+// ------------------------------------------------------------------ 中文名签
+
+/** 纹章直径小于该值时不叠名签（超小缩略章放不下，改由旁边的文字说明）。 */
+export const ROLE_TAG_MIN_SIZE = 34;
+
+/** 名签字号随纹章直径收放：9–13px。 */
+export function roleTagFont(size: number): number {
+  return Math.max(9, Math.min(13, Math.round(size * 0.2)));
+}
+
+/**
+ * 在给定宽度内放下一行名签文字的字号（汉字按 1 个字号宽估算，两侧各留约半个字号的内边距）。
+ * 放不下时收到 min 为止，再放不下由名签自身截断。
+ */
+export function tagFontFor(text: string, maxWidth: number, max = 11, min = 9): number {
+  const chars = [...text.replace(/\s/g, "")].length;
+  return Math.max(min, Math.min(max, Math.floor(maxWidth / (chars + 1.2))));
+}
+
+/** 纹章名签：暗底细金框的中文名药丸（「变动」时整圈金框更亮）。 */
+export function RoleNameTag({
+  children,
+  fontPx,
+  changed,
+  className,
+  style,
+  anchor,
+}: {
+  children: ReactNode;
+  fontPx: number;
+  changed?: boolean;
+  className?: string;
+  style?: CSSProperties;
+  /** 圆台测量锚点（弧线小标据此避让）。 */
+  anchor?: string;
+}) {
+  return (
+    <span
+      data-anchor={anchor}
+      className={cn(
+        "pointer-events-none flex items-center justify-center gap-0.5 overflow-hidden whitespace-nowrap rounded-full bg-base-950/95 font-bold leading-none tracking-wide text-ivory-50 shadow-[0_2px_6px_rgba(0,0,0,0.55)] ring-1",
+        changed ? "ring-gold" : "ring-gold/55",
+        className,
+      )}
+      style={{ fontSize: fontPx, height: Math.round(fontPx * 1.6), paddingInline: Math.round(fontPx * 0.55), ...style }}
+    >
+      {children}
+    </span>
+  );
+}
+
+/**
+ * 圆形纹章底盘：月石圆盘 + 外环纹样，children 为 64×64 画布上的角色图形。
+ * 给出 label 且直径不小于 ROLE_TAG_MIN_SIZE 时，在圆盘底边叠一枚中文名签；此时外层固定为 size 像素见方。
+ */
+export function RoleDisc({ rim, size = 48, className, label, children }: { rim: RimKind; size?: number; className?: string; label?: string; children: ReactNode }) {
   const id = useId().replace(/:/g, "");
   const ring = RIM_COLOR[rim];
-  return (
-    <svg viewBox="0 0 64 64" width={size} height={size} className={cn("shrink-0", className)} aria-hidden>
+  const tagged = Boolean(label) && size >= ROLE_TAG_MIN_SIZE;
+  const disc = (
+    <svg viewBox="0 0 64 64" width={size} height={size} className={tagged ? "block size-full" : cn("shrink-0", className)} aria-hidden>
       <defs>
         <radialGradient id={`d${id}`} cx="0.38" cy="0.32" r="0.75">
           <stop offset="0" stopColor="#fbf9f4" />
@@ -307,13 +362,22 @@ export function RoleDisc({ rim, size = 48, className, children }: { rim: RimKind
       <g transform="translate(9.6 9.6) scale(0.7)">{children}</g>
     </svg>
   );
+  if (!tagged) return disc;
+  return (
+    <span className={cn("relative inline-block shrink-0 align-middle", className)} style={{ width: size, height: size }}>
+      {disc}
+      <RoleNameTag fontPx={roleTagFont(size)} className="absolute bottom-0 left-1/2 -translate-x-1/2 translate-y-[30%]">
+        {label}
+      </RoleNameTag>
+    </span>
+  );
 }
 
-/** 圆形身份纹章：月石圆盘 + 阵营外环 + 角色图形。 */
-export function RoleToken({ role, size = 48, className }: { role: RoleId; size?: number; className?: string }) {
+/** 圆形身份纹章：月石圆盘 + 阵营外环 + 角色图形；showLabel 时在底边叠中文名签（label 可覆盖默认名称）。 */
+export function RoleToken({ role, size = 48, className, showLabel, label }: { role: RoleId; size?: number; className?: string; showLabel?: boolean; label?: string }) {
   const Art = ROLE_ART[role];
   return (
-    <RoleDisc rim={RIM_OF_TEAM[ROLE_DICTIONARY[role].team]} size={size} className={className}>
+    <RoleDisc rim={RIM_OF_TEAM[ROLE_DICTIONARY[role].team]} size={size} className={className} label={showLabel ? (label ?? ROLE_DICTIONARY[role].nameZh) : undefined}>
       <Art />
     </RoleDisc>
   );

@@ -344,6 +344,160 @@ export function witchPanel(s: Pick<ClassicWerewolfSnapshot, 'witchInfo'>): Witch
   };
 }
 
+// ------------------------------------------------------------------ 我的身份焦点条
+
+/** 阵营全称：狼人阵营 / 好人阵营 · 神职 / 好人阵营 · 平民。 */
+export const campLabelZh = (r: ClassicRoleId) =>
+  ({ GOD: '好人阵营 · 神职', VILLAGER: '好人阵营 · 平民', WEREWOLF: '狼人阵营' })[CLASSIC_ROLE_DICTIONARY[r].category];
+
+/** 焦点条徽标与席位角标共用的配色（与 InfoPopover 的配色名一致）。 */
+export type ClassicFactTone = 'wolf' | 'good' | 'gold' | 'violet' | 'speak' | 'off';
+
+/** 焦点条上的一条私密信息：常驻短词 + 点开的完整说明。 */
+export interface ClassicFocusFact {
+  readonly key: string;
+  readonly kind: 'sheriff' | 'ally' | 'check' | 'antidote' | 'poison' | 'guard';
+  readonly label: string;
+  readonly title: string;
+  readonly detail: string;
+  readonly tone: ClassicFactTone;
+}
+
+export interface ClassicFocusView {
+  readonly role: ClassicRoleId;
+  readonly roleName: string;
+  readonly camp: ClassicCamp;
+  readonly campZh: string;
+  readonly alive: boolean;
+  /** 存活 / 已出局 · 亡灵观战。 */
+  readonly statusZh: string;
+  /** 本人关键私密状态的一句话（狼同伴、药瓶、昨夜守护、查验数等）。 */
+  readonly summary: string;
+  readonly facts: readonly ClassicFocusFact[];
+}
+
+const seatTagOf = (s: Pick<ClassicWerewolfSnapshot, 'players'>, pid: string) => {
+  const p = s.players.find((x) => x.playerId === pid);
+  return p ? { no: `${p.seatIndex + 1}号`, full: `${p.seatIndex + 1}号「${p.nickname}」`, alive: p.alive } : { no: '', full: '', alive: false };
+};
+
+/** 本人身份、阵营、存活状态与私密信息（狼同伴 / 查验 / 药瓶 / 昨夜守护 / 警长）；未参与本局为 null。 */
+export function classicFocusView(s: ClassicWerewolfSnapshot): ClassicFocusView | null {
+  const role = s.myRole;
+  if (!role) return null;
+  const facts: ClassicFocusFact[] = [];
+  let summary: string;
+
+  if (s.sheriffPlayerId === s.myPlayerId) {
+    facts.push({
+      key: 'sheriff',
+      kind: 'sheriff',
+      label: '警长·1.5票',
+      title: '你是警长',
+      detail: '放逐投票时你的一票计 1.5 票；出局时可以把警徽移交给一名存活玩家，或撕毁警徽。',
+      tone: 'gold',
+    });
+  }
+
+  switch (role) {
+    case 'WEREWOLF': {
+      const allies = s.wolfAllyIds.map((id) => ({ id, ...seatTagOf(s, id) }));
+      summary = allies.length > 0 ? `狼同伴：${allies.map((a) => `${a.full}${a.alive ? '' : '（已出局）'}`).join('、')}` : '你是唯一的狼人';
+      for (const a of allies) {
+        facts.push({
+          key: `ally-${a.id}`,
+          kind: 'ally',
+          label: `狼友·${a.no}`,
+          title: '狼同伴',
+          detail: `${a.full}是你的狼同伴${a.alive ? '' : '（已出局）'}：夜里在狼队私聊里一起商量袭击目标，白天注意互相掩护。只有狼人能看到。`,
+          tone: 'wolf',
+        });
+      }
+      break;
+    }
+    case 'SEER': {
+      summary =
+        s.seerChecks.length > 0
+          ? `查验结果：${s.seerChecks.map((c) => `${seatTagOf(s, c.targetPlayerId).no || c.targetNickname}${c.camp === 'WEREWOLF' ? '狼人' : '好人'}`).join('、')}`
+          : '每晚查验一名玩家的阵营';
+      for (const c of s.seerChecks) {
+        const t = seatTagOf(s, c.targetPlayerId);
+        const campZh = c.camp === 'WEREWOLF' ? '狼人' : '好人';
+        facts.push({
+          key: `check-${c.nightNumber}-${c.targetPlayerId}`,
+          kind: 'check',
+          label: `${t.no}·${campZh}`,
+          title: `第 ${c.nightNumber} 夜查验`,
+          detail: `${t.full || c.targetNickname}的查验结果是「${campZh}」${c.camp === 'WEREWOLF' ? '：对方属于狼人阵营。' : '：对方不是狼人（神职或平民）。'}只有你能看到。`,
+          tone: c.camp === 'WEREWOLF' ? 'wolf' : 'good',
+        });
+      }
+      break;
+    }
+    case 'WITCH': {
+      const w = s.witchInfo;
+      const antidote = w?.hasAntidote ?? false;
+      const poison = w?.hasPoison ?? false;
+      summary = `解药${antidote ? '可用' : '已用'} · 毒药${poison ? '可用' : '已用'}`;
+      facts.push(
+        {
+          key: 'antidote',
+          kind: 'antidote',
+          label: antidote ? '解药可用' : '解药已用',
+          title: '解药',
+          detail: antidote
+            ? '整局只有一瓶。女巫行动时能看到当晚遇袭的玩家，可以用解药救下这名玩家；同一晚只能用一瓶药。'
+            : '解药已经用掉：之后夜里看不到遇袭的玩家，也不能再救人。',
+          tone: antidote ? 'speak' : 'off',
+        },
+        {
+          key: 'poison',
+          kind: 'poison',
+          label: poison ? '毒药可用' : '毒药已用',
+          title: '毒药',
+          detail: poison
+            ? '整局只有一瓶。女巫行动时可以点一名存活玩家毒杀；被毒杀的猎人不能开枪。'
+            : '毒药已经用掉，之后不能再毒杀玩家。',
+          tone: poison ? 'violet' : 'off',
+        },
+      );
+      break;
+    }
+    case 'GUARD': {
+      const last = s.guardLastProtectedId ? seatTagOf(s, s.guardLastProtectedId) : null;
+      summary = last ? `昨夜守护：${last.full}（今晚不可连守）` : '每晚守护一名玩家，不能连续两晚守同一人';
+      if (last) {
+        facts.push({
+          key: 'guard',
+          kind: 'guard',
+          label: `昨夜守护·${last.no}`,
+          title: '昨夜守护',
+          detail: `你昨夜守护了${last.full}。守卫不能连续两晚守同一名玩家，今晚请换一个人，或选择空守。`,
+          tone: 'good',
+        });
+      }
+      break;
+    }
+    case 'HUNTER':
+      summary = '被袭击或被放逐出局时可以开枪带走一人；被毒杀则不能开枪';
+      break;
+    case 'VILLAGER':
+      summary = '没有技能，白天靠发言与投票找出狼人';
+      break;
+  }
+
+  return {
+    role,
+    roleName: classicRoleName(role),
+    camp: campOfRole(role),
+    campZh: campLabelZh(role),
+    alive: s.myAlive,
+    statusZh: s.myAlive ? '存活' : '已出局 · 亡灵观战',
+    summary,
+    facts,
+  };
+}
+
 // ------------------------------------------------------------------ 公开记录与复盘
 
 export interface TimelineRow {

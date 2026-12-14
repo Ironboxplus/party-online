@@ -1,4 +1,20 @@
-import { CLASSIC_ROLE_DICTIONARY, CLASSIC_ROLE_IDS, PLAYABLE_GAME_IDS, ROLE_DICTIONARY } from '@online/shared';
+import {
+  AVALON_MAX_CONSECUTIVE_REJECTIONS,
+  AVALON_ROLE_DICTIONARY,
+  AVALON_ROLE_IDS,
+  BUBBLE_BATTLE_DIFFICULTIES,
+  BUBBLE_DIFFICULTY_CONFIGS,
+  BUBBLE_NORMAL_COLORS,
+  BUBBLE_VISUAL_META,
+  CLASSIC_ROLE_DICTIONARY,
+  CLASSIC_ROLE_IDS,
+  MEGA_MINESWEEPER_RACE_MINE_PENALTY,
+  MEGA_MINESWEEPER_SCORE_CORRECT_FLAG,
+  MEGA_MINESWEEPER_TERRITORY_MINE_PENALTY,
+  PLAYABLE_GAME_IDS,
+  ROLE_DICTIONARY,
+  type PlayableGameId,
+} from '@online/shared';
 import { describe, expect, it } from 'vitest';
 import { GAME_GUIDES, GUIDE_TABS, guideOf, oneNightSkillOf, type GameGuideDef } from '../src/lib/game-guides';
 import { loadSeenGuides, markGuideSeen } from '../src/lib/guide-progress';
@@ -23,6 +39,12 @@ const rulesText = (g: GameGuideDef) => g.keyRules.map((r) => `${r.question}${r.a
 describe('教程覆盖', () => {
   it('四个分页依次是快速流程 / 身份图鉴 / 胜负与答疑 / 语音与聊天', () => {
     expect(GUIDE_TABS.map((t) => t.label)).toEqual(['快速流程', '身份图鉴', '胜负与答疑', '语音与聊天']);
+  });
+
+  it('教程与可玩游戏一一对应，七款游戏全部覆盖', () => {
+    expect(Object.keys(GAME_GUIDES).sort()).toEqual([...PLAYABLE_GAME_IDS].sort());
+    for (const id of ['avalon', 'bubble-battle', 'mega-minesweeper'] as const) expect(PLAYABLE_GAME_IDS).toContain(id);
+    expect(PLAYABLE_GAME_IDS).toHaveLength(7);
   });
 
   it('每款可玩游戏都有教程，且每个分页都有内容', () => {
@@ -91,6 +113,88 @@ describe('经典多夜狼人杀', () => {
 
   it('语音提示包含亡灵观战静音说明', () => {
     expect(g.voiceAndChatTips.some((t) => t.kind === 'dead' && t.text.includes('亡灵观战静音 · 仅可收听'))).toBe(true);
+  });
+});
+
+/** 新三款游戏的答疑必须分别讲清手机触控与电脑键鼠两套操作；手机说明不能依赖右键、中键或悬停。 */
+describe('手机与电脑两套操作说明', () => {
+  const ruleOf = (id: PlayableGameId, q: string) => GAME_GUIDES[id].keyRules.find((r) => r.question === q)?.answer ?? '';
+
+  for (const id of ['avalon', 'bubble-battle', 'mega-minesweeper'] as const) {
+    it(`${GAME_GUIDES[id].title}：手机与电脑操作各有一条答疑`, () => {
+      const mobile = ruleOf(id, '手机怎么操作？');
+      const desktop = ruleOf(id, '电脑怎么操作？');
+      expect(mobile.length).toBeGreaterThan(20);
+      expect(desktop.length).toBeGreaterThan(20);
+      for (const word of ['右键', '中键', '悬停', '滚轮']) expect(mobile).not.toContain(word);
+      expect(desktop).toMatch(/鼠标|左键/);
+    });
+  }
+
+  it('泡泡龙与扫雷讲清手势和快捷键', () => {
+    const bubbleMobile = ruleOf('bubble-battle', '手机怎么操作？');
+    for (const key of ['拖动瞄准', '松手', '交换', '发射']) expect(bubbleMobile).toContain(key);
+    const bubbleDesk = ruleOf('bubble-battle', '电脑怎么操作？');
+    for (const key of ['左键发射', '右键', 'A / D', '空格', '回车']) expect(bubbleDesk).toContain(key);
+    const mineMobile = ruleOf('mega-minesweeper', '手机怎么操作？');
+    for (const key of ['长按', '双指', '插旗', '快开']) expect(mineMobile).toContain(key);
+    const mineDesk = ruleOf('mega-minesweeper', '电脑怎么操作？');
+    for (const key of ['右键插旗', '中键', '双击', '滚轮', '空格']) expect(mineDesk).toContain(key);
+  });
+});
+
+describe('阿瓦隆', () => {
+  const g = GAME_GUIDES.avalon;
+
+  it('身份图鉴覆盖全部 8 个角色，名称与阵营取自共享角色表，红方用朱红外环', () => {
+    expect(g.roles.map((r) => r.id)).toEqual([...AVALON_ROLE_IDS]);
+    for (const r of g.roles) {
+      const def = AVALON_ROLE_DICTIONARY[r.id as keyof typeof AVALON_ROLE_DICTIONARY];
+      expect(r.name).toBe(def.nameZh);
+      expect(r.camp).toBe(def.campLabelZh);
+      expect(r.tone).toBe(def.alignment === 'evil' ? 'wolf' : 'village');
+      expect(r.skill).toContain(def.visionHintZh);
+    }
+  });
+
+  it('答疑讲清第 4 轮两张失败票、连续否决、刺杀与湖中仙女', () => {
+    const text = rulesText(g);
+    for (const key of ['2败', `连续 ${AVALON_MAX_CONSECUTIVE_REJECTIONS} 次`, '刺中梅林', '湖中仙女', '7 人及以上', '平票视为否决']) expect(text).toContain(key);
+  });
+});
+
+describe('火拼泡泡龙', () => {
+  const g = GAME_GUIDES['bubble-battle'];
+
+  it('图鉴列出普通泡泡六色与三种特殊泡泡，名称取自共享表', () => {
+    expect(g.roles.map((r) => r.id)).toEqual(['normal', 'bomb', 'rainbow', 'ice']);
+    const normal = g.roles[0]!;
+    for (const c of BUBBLE_NORMAL_COLORS) expect(normal.skill).toContain(BUBBLE_VISUAL_META[c].labelZh);
+    for (const kind of ['bomb', 'rainbow', 'ice'] as const) expect(g.roles.find((r) => r.id === kind)?.name).toBe(BUBBLE_VISUAL_META[kind].labelZh);
+    expect(g.roles.find((r) => r.id === 'ice')?.skill).toContain('冰冻 6 秒');
+  });
+
+  it('答疑覆盖三种难度、攻击抵消与淘汰排名', () => {
+    const text = rulesText(g);
+    for (const d of BUBBLE_BATTLE_DIFFICULTIES) expect(text).toContain(BUBBLE_DIFFICULTY_CONFIGS[d].labelZh);
+    for (const key of ['抵消', '预警', '危险线', '越晚淘汰']) expect(`${text}${g.quickSteps.map((s) => s.detail).join('')}`).toContain(key);
+  });
+});
+
+describe('大屏竞技扫雷', () => {
+  const g = GAME_GUIDES['mega-minesweeper'];
+
+  it('图鉴列出翻开 / 插旗 / 快开 / 地雷，分值取自共享常量', () => {
+    expect(g.roles.map((r) => r.id)).toEqual(['reveal', 'flag', 'chord', 'mine']);
+    expect(g.roles.find((r) => r.id === 'flag')?.skill).toContain(`加 ${MEGA_MINESWEEPER_SCORE_CORRECT_FLAG} 分`);
+    const mine = g.roles.find((r) => r.id === 'mine')?.skill ?? '';
+    expect(mine).toContain(`扣 ${Math.abs(MEGA_MINESWEEPER_TERRITORY_MINE_PENALTY)} 分`);
+    expect(mine).toContain(`扣 ${Math.abs(MEGA_MINESWEEPER_RACE_MINE_PENALTY)} 分`);
+  });
+
+  it('讲清两种模式的区别与竞速赛的安全起点', () => {
+    const text = `${rulesText(g)}${g.quickSteps.map((s) => s.detail).join('')}`;
+    for (const key of ['阵地战', '竞速赛', '推荐起点', '3×3']) expect(text).toContain(key);
   });
 });
 

@@ -6,6 +6,7 @@ import { Crown, Ghost, WifiOff } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { initialOf, tintOf } from '../lib/player-colors';
 import { cn } from '../lib/utils';
+import { ExplainBadge } from './InfoPopover';
 import { MicBadge, ReadyMark, SpeakRing, type SeatVoice } from './SeatMarks';
 
 const rim = (deg: number) => {
@@ -34,6 +35,8 @@ export interface MemberSeatProps {
   readonly dim?: boolean;
   /** 圆盘中央替换内容（例如结算时的身份徽章）。 */
   readonly face?: ReactNode;
+  /** 圆盘与名字之间的一行说明（例如本人身份的中文名签）；放在圆盘外，不压住边缘角标。 */
+  readonly faceCaption?: ReactNode;
   /** 右上角印记（例如锁票、猜中）。 */
   readonly badge?: ReactNode;
   /** 正上方印记（例如警徽）。 */
@@ -104,8 +107,16 @@ export function MemberSeat(p: MemberSeatProps) {
           </span>
         )}
         {p.ghost && (
-          <span className="absolute z-10 grid size-[20px] place-items-center rounded-full bg-base-800 text-ivory-200/80 ring-2 ring-base-950" style={rim(45)} title="已出局">
-            <Ghost className="size-3" />
+          <span className="absolute z-10" style={rim(45)}>
+            <ExplainBadge
+              variant="rim"
+              tone="off"
+              label="出局"
+              glyph={<Ghost className="size-3" />}
+              title="已出局"
+              tag="亡灵观战"
+              body="这名玩家已经出局，以亡灵身份观战：可以收听语音，不能发言、公屏聊天或投票。"
+            />
           </span>
         )}
         {p.ready && (
@@ -139,6 +150,7 @@ export function MemberSeat(p: MemberSeatProps) {
           </span>
         )}
       </div>
+      {p.faceCaption}
       <span
         className="flex h-[22px] max-w-full min-w-0 items-center gap-1 whitespace-nowrap rounded-full bg-base-950/75 pl-1 pr-1.5 text-[12px] font-medium text-ivory-100 ring-1 ring-ivory-200/10"
         style={p.labelMaxWidth ? { maxWidth: p.labelMaxWidth } : undefined}

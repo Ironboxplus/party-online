@@ -48,10 +48,11 @@ export function classicRimOf(role: ClassicRoleId): RimKind {
   return cat === 'WEREWOLF' ? 'wolf' : cat === 'GOD' ? 'god' : 'village';
 }
 
-export function ClassicRoleToken({ role, size = 48, className }: { role: ClassicRoleId; size?: number; className?: string }) {
+/** showLabel 时在底边叠中文名签（复用 RoleDisc 的名签，超小尺寸自动不叠）。 */
+export function ClassicRoleToken({ role, size = 48, className, showLabel }: { role: ClassicRoleId; size?: number; className?: string; showLabel?: boolean }) {
   const Art = CLASSIC_ROLE_ART[role];
   return (
-    <RoleDisc rim={classicRimOf(role)} size={size} className={className}>
+    <RoleDisc rim={classicRimOf(role)} size={size} className={className} label={showLabel ? CLASSIC_ROLE_DICTIONARY[role].nameZh : undefined}>
       <Art />
     </RoleDisc>
   );
