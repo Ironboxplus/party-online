@@ -28,6 +28,8 @@ const allText = (g: GameGuideDef): string[] => [
   g.title,
   g.players,
   g.intro,
+  g.background,
+  g.overview,
   ...g.quickSteps.flatMap((s) => [s.title, s.detail]),
   ...g.roles.flatMap((r) => [r.name, r.camp, r.skill]),
   ...g.keyRules.flatMap((r) => [r.question, r.answer]),
@@ -51,6 +53,8 @@ describe('教程覆盖', () => {
     for (const id of PLAYABLE_GAME_IDS) {
       const g = guideOf(id);
       expect(g?.gameId).toBe(id);
+      expect(g!.background.length).toBeGreaterThanOrEqual(25);
+      expect(g!.overview.length).toBeGreaterThanOrEqual(35);
       expect(g!.quickSteps.length).toBeGreaterThanOrEqual(3);
       expect(g!.roles.length).toBeGreaterThanOrEqual(2);
       expect(g!.keyRules.length).toBeGreaterThanOrEqual(3);

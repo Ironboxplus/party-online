@@ -10,9 +10,11 @@ import {
   BookOpen,
   Brush,
   CircleDot,
+  Compass,
   Flag,
   Ghost,
   Lightbulb,
+  ListOrdered,
   MapPin,
   MessageCircle,
   Mic,
@@ -21,6 +23,7 @@ import {
   Rainbow,
   Skull,
   Snowflake,
+  Sparkles,
   VenetianMask,
   Volume2,
   X,
@@ -153,22 +156,43 @@ function GuideOrbit() {
 
 function StepsPanel({ guide }: { guide: GameGuideDef }) {
   return (
-    <div className="flex flex-col gap-3">
-      <p className="rounded-xl bg-base-950/55 px-3 py-2.5 text-[13px] leading-relaxed text-ivory-100/90 ring-1 ring-ivory-200/8">{guide.intro}</p>
-      <ol className="relative flex flex-col gap-3 pl-1">
-        <span className="pointer-events-none absolute bottom-4 left-[17px] top-4 w-px bg-gradient-to-b from-gold/60 via-gold/25 to-transparent" aria-hidden />
-        {guide.quickSteps.map((s, i) => (
-          <li key={s.title} className="relative flex min-w-0 gap-3">
-            <span className="tabular relative grid size-[28px] shrink-0 place-items-center rounded-full bg-base-900 font-mono text-[13px] font-bold text-gold ring-1 ring-gold/50">
-              {i + 1}
-            </span>
-            <div className="min-w-0 flex-1 pt-0.5">
-              <div className="text-[14px] font-bold text-ivory-50">{s.title}</div>
-              <p className="mt-0.5 text-[12.5px] leading-relaxed text-ivory-200/75">{s.detail}</p>
-            </div>
-          </li>
-        ))}
-      </ol>
+    <div className="flex flex-col gap-3.5">
+      <section className="rounded-xl border-l-2 border-gold/75 bg-base-950/60 px-3.5 py-3 ring-1 ring-gold/20">
+        <div className="flex items-center gap-1.5 text-[12px] font-bold tracking-wider text-gold">
+          <Sparkles className="size-3.5 shrink-0" aria-hidden />
+          <span>故事背景</span>
+        </div>
+        <p className="mt-1.5 text-[12.5px] leading-relaxed text-ivory-100/90">{guide.background}</p>
+      </section>
+
+      <section className="rounded-xl bg-base-950/50 px-3.5 py-3 ring-1 ring-ivory-200/10">
+        <div className="flex items-center gap-1.5 text-[12px] font-bold tracking-wider text-ivory-50">
+          <Compass className="size-3.5 shrink-0 text-gold/85" aria-hidden />
+          <span>游戏简介</span>
+        </div>
+        <p className="mt-1.5 text-[12.5px] leading-relaxed text-ivory-200/85">{guide.overview}</p>
+      </section>
+
+      <section className="flex flex-col gap-2.5">
+        <div className="flex items-center gap-1.5 px-0.5 text-[12px] font-bold tracking-wider text-ivory-50">
+          <ListOrdered className="size-3.5 shrink-0 text-gold/85" aria-hidden />
+          <span>玩法流程</span>
+        </div>
+        <ol className="relative flex flex-col gap-3 pl-1">
+          <span className="pointer-events-none absolute bottom-4 left-[17px] top-4 w-px bg-gradient-to-b from-gold/60 via-gold/25 to-transparent" aria-hidden />
+          {guide.quickSteps.map((s, i) => (
+            <li key={s.title} className="relative flex min-w-0 gap-3">
+              <span className="tabular relative grid size-[28px] shrink-0 place-items-center rounded-full bg-base-900 font-mono text-[13px] font-bold text-gold ring-1 ring-gold/50">
+                {i + 1}
+              </span>
+              <div className="min-w-0 flex-1 pt-0.5">
+                <div className="text-[14px] font-bold text-ivory-50">{s.title}</div>
+                <p className="mt-0.5 text-[12.5px] leading-relaxed text-ivory-200/75">{s.detail}</p>
+              </div>
+            </li>
+          ))}
+        </ol>
+      </section>
     </div>
   );
 }
