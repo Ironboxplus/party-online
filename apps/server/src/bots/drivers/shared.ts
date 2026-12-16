@@ -94,7 +94,7 @@ export function textSimilarity(a: string, b: string): number {
   return (2 * overlap) / (na.length - 1 + (nb.length - 1));
 }
 
-/** 拦截车轱辘复读：与自己近期发言高度相似（>=0.42）或与公屏最近几条雷同（>=0.56）即判为复读。 */
+/** 拦截车轱辘复读：与自己近期发言高度相似（>=0.48）或与公屏最近几条雷同（>=0.62）即判为复读。 */
 export function isRepetitiveChat(
   candidate: string,
   snapshot: GenericRoomSnapshot,
@@ -104,21 +104,21 @@ export function isRepetitiveChat(
   const norm = normalizeChatText(candidate);
   if (norm.length < 2) return true;
   const recent = snapshot.room.chatMessages.filter((m) => m.sentAt >= minSentAt);
-  const ownRecent = recent.filter((m) => m.playerId === botPlayerId).slice(-4);
+  const ownRecent = recent.filter((m) => m.playerId === botPlayerId).slice(-3);
   for (const prev of ownRecent) {
     const prevNorm = normalizeChatText(prev.content);
     if (!prevNorm) continue;
     if (
       prevNorm === norm ||
       (Math.min(norm.length, prevNorm.length) >= 5 && (prevNorm.includes(norm) || norm.includes(prevNorm))) ||
-      textSimilarity(norm, prevNorm) >= 0.42
+      textSimilarity(norm, prevNorm) >= 0.48
     ) {
       return true;
     }
   }
-  const roomRecent = recent.slice(-6);
+  const roomRecent = recent.slice(-5);
   for (const prev of roomRecent) {
-    if (textSimilarity(norm, prev.content) >= 0.56) {
+    if (textSimilarity(norm, prev.content) >= 0.62) {
       return true;
     }
   }
@@ -200,8 +200,8 @@ export function buildReactiveSystemPrompt(
   return (
     `${personaHeaderZh(bot)} ${gameRoleHint}\n` +
     `你拥有完全自主权，每次被发言或阶段事件触发时，从以下 4 种策略中择一：\n` +
-    `- silent：战略沉默/冷眼观察/故意不理对方（若你刚发过言、前面已有队友讲过类似观点、或对方并非在问你，请优先选 silent，切忌复读水字数，并在 thought 中写明理由）；\n` +
-    `- speak：公屏说一句全新角度、简短自然的口语（10~38字，严禁重复自己或前人刚说过的话）；\n` +
+    `- silent：战略沉默/冷眼观察（仅当你刚发过类似观点、或刻意隐藏立场时选择；若有人向你提问、质疑或需要推进讨论，应积极回应，并在 thought 中写明理由）；\n` +
+    `- speak：公屏说一句有新角度、简短自然的口语（10~38字，不要原话复读）；\n` +
     `- act：不发言，直接执行或修改选项（${actionHint}）；\n` +
     `- speak_and_act：边发言边执行或修改选项。\n` +
     `只输出合法 JSON（不要 markdown 代码块）：{"thought":"简短内心独白(20字内)","decision":"silent|speak|act|speak_and_act","chat":"发言内容(沉默留空)"${extraJsonFields}}`
@@ -232,6 +232,7 @@ export function resolvePlayerId(
 interface RoomGateEntry {
   phaseKey: string;
   botStreak: number;
+  humanTurns: number;
   lastHumanMsgId: string;
   lastBotMsgId: string;
   lastBotSpeakAt: number;
@@ -241,9 +242,9 @@ interface RoomGateEntry {
 
 /**
  * 房间级发言互动节流与防复读守卫：
- * - 真人每次发言：清零 botOnlyStreak，返回 true，强制触发在场陪玩进入模型决策（模型可自主选 silent/speak/act）；
+ * - 真人每次发言：清零 botOnlyStreak 与房间冷却并增加互动配额，强制触发在场陪玩进入模型决策，杜绝“聊几句就哑火”；
  * - 陪玩发言：严格限流互聊，避免多陪玩无限互捧或车轱辘复读；
- * - 统一管理房间级错峰发言间隔、单阶段每人发言上限与文本相似度去重。
+ * - 统一管理房间级错峰发言间隔、动态互动配额与文本相似度去重。
  */
 export class ChatEngagementGate {
   private readonly roomStreak = new Map<string, RoomGateEntry>();
@@ -254,6 +255,7 @@ export class ChatEngagementGate {
       const fresh: RoomGateEntry = {
         phaseKey,
         botStreak: 0,
+        humanTurns: 0,
         lastHumanMsgId: '',
         lastBotMsgId: '',
         lastBotSpeakAt: 0,
@@ -295,13 +297,13 @@ export class ChatEngagementGate {
     return randInt(baseMinMs, baseMaxMs) + idx * stepMs;
   }
 
-  /** 提示模型自己在本阶段已说过的话，避免重复表达同一观点。 */
+  /** 提示模型自己在本阶段已说过的话，避免原话复读。 */
   formatOwnSpokenHint(roomCode: string, phaseKey: string, botPlayerId: string): string {
     const cur = this.roomStreak.get(roomCode);
     if (!cur || cur.phaseKey !== phaseKey) return '';
     const lines = cur.spokenLinesByBot.get(botPlayerId);
     if (!lines || lines.length === 0) return '';
-    return `\n你本阶段已经说过：「${lines.slice(-3).join('」/「')}」。严禁重复相同意思，若无新信息请选 silent。`;
+    return `\n你本阶段已经说过：「${lines.slice(-3).join('」/「')}」。请换新角度推进讨论，避免原话复读。`;
   }
 
   shouldTriggerOnChat(
@@ -319,6 +321,9 @@ export class ChatEngagementGate {
       if (entry.lastHumanMsgId !== message.id) {
         entry.lastHumanMsgId = message.id;
         entry.botStreak = 0;
+        entry.humanTurns += 1;
+        // 真人发新消息后立刻清零上一轮陪玩冷却，确保首位回应真人的陪玩不被前一条发言间隔吞掉
+        entry.lastBotSpeakAt = 0;
       }
       return { trigger: true, isHumanSpeaker: true, mentionedMe };
     }
@@ -365,15 +370,16 @@ export class ChatEngagementGate {
       return false;
     }
 
-    const baseCap = options.maxPerPhase ?? 2;
-    const cap = mentionedMe ? baseCap + 2 : options.isHumanTriggered ? baseCap + 1 : baseCap;
+    const baseCap = options.maxPerPhase ?? 3;
+    // 真人每发言一轮即动态增加互动配额，杜绝 5 分钟长讨论后半程陪玩集体哑火
+    const cap = baseCap + entry.humanTurns + (mentionedMe ? 3 : 0);
     const used = entry.spokenCountByBot.get(botPlayerId) ?? 0;
     if (used >= cap) {
       return false;
     }
 
     const now = Date.now();
-    const minGapMs = mentionedMe ? 1400 : 3800;
+    const minGapMs = mentionedMe ? 1200 : options.isHumanTriggered ? 2400 : 4000;
     if (entry.lastBotSpeakAt > 0 && now - entry.lastBotSpeakAt < minGapMs) {
       return false;
     }

@@ -156,14 +156,24 @@ export class ClassicWerewolfBotDriver implements GameBotDriver {
     }
 
     if (g.phase === 'SHERIFF_ELECTION' && g.sheriffStep === 'VOTE') {
-      const k = `sheriff_vote:${g.roundId}:${ctx.bot.playerId}`;
       const isCandidate = g.sheriffCandidateIds.includes(ctx.bot.playerId);
+      // 警上陪玩错峰发表一句竞选宣言，让警长竞选有来有回不冷场
+      if (isCandidate) {
+        const speechKey = `sheriff_speech:${g.roundId}:${ctx.bot.playerId}`;
+        if (!this.hasActed(ctx.roomCode, speechKey)) {
+          this.markActed(ctx.roomCode, speechKey);
+          ctx.schedule(ctx.roomCode, speechKey, this.gate.openingDelayMs(ctx.snapshot, ctx.bot.playerId), () =>
+            this.handleDayDiscussTurn(ctx, g.roundId!, null),
+          );
+        }
+      }
+      const k = `sheriff_vote:${g.roundId}:${ctx.bot.playerId}`;
       if (!isCandidate && !g.sheriffVotedPlayerIds.includes(ctx.bot.playerId) && !this.hasActed(ctx.roomCode, k)) {
         this.markActed(ctx.roomCode, k);
         const humanRunning = g.sheriffCandidateIds.some((id) => !isBotMember(ctx.snapshot, id));
         const delay = humanRunning
           ? this.gate.actionDelayMs(ctx.snapshot, ctx.bot.playerId, 11000, 14500, 1200)
-          : this.gate.actionDelayMs(ctx.snapshot, ctx.bot.playerId, 4500, 7200, 1100);
+          : this.gate.actionDelayMs(ctx.snapshot, ctx.bot.playerId, 5200, 8000, 1200);
         ctx.schedule(ctx.roomCode, k, delay, () => this.handleSheriffVote(ctx, g.roundId!));
       }
       return;

@@ -101,11 +101,11 @@ export function classicBeats(prev: ClassicWerewolfSnapshot, next: ClassicWerewol
         break;
       case 'SHERIFF_ELECTION':
         beats.push({
-          speak: '警长竞选开始，想当警长的玩家请上警',
+          speak: '天亮了，警长竞选开始，想当警长的玩家请上警',
           clips: ['cw_sheriff_signup'],
           interrupt: true,
           cue: 'ui_confirm',
-          banner: { theme: 'vote', title: '警长竞选', subtitle: '报名上警，竞选发言' },
+          banner: { theme: 'vote', title: '警长竞选', subtitle: '天亮了 · 报名上警，竞选发言' },
         });
         break;
       case 'DAWN_ANNOUNCE':

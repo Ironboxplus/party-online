@@ -231,10 +231,24 @@ describe('房间邀请智能陪玩与发言强触发自主决策', () => {
     // 跨局时间过滤：minSentAt 晚于旧消息时不被旧局聊天误拦
     expect(isRepetitiveChat('昨晚信息不多，我先听听前面发言', snap, 'b1', 9_000)).toBe(false);
 
-    // 2) 房间级发言间隔节流：b1 刚说完，b2 未被点名时会被短间隔节流
+    // 2) 房间级发言间隔节流：b1 刚说完，b2 未被点名时会被短间隔节流；但真人一发新消息即刻清零冷却并放行互动
     const gate = new ChatEngagementGate();
     expect(gate.tryConsumeSpeech('T001', 'p1', snap, 'b1', '我报平民，先听后置位归票。', { minSentAt: 1_000 })).toBe(true);
     expect(gate.tryConsumeSpeech('T001', 'p1', snap, 'b2', '我怀疑刚才沉默的那位。', { minSentAt: 1_000 })).toBe(false);
+    const humanTrigger = gate.shouldTriggerOnChat(
+      'T001',
+      'p1',
+      snap,
+      { playerId: 'b2', nickname: '陪玩2', difficulty: 'normal', persona: { id: 'p', nickname: '陪玩2', labelZh: '常规', styleZh: '自然' } },
+      { id: 'm3', playerId: 'h1', nickname: '甲', colorIndex: 0, content: '大家快说说看法！', sentAt: 7_000 },
+    );
+    expect(humanTrigger).toEqual({ trigger: true, isHumanSpeaker: true, mentionedMe: false });
+    expect(
+      gate.tryConsumeSpeech('T001', 'p1', snap, 'b2', '我怀疑刚才沉默的那位。', {
+        isHumanTriggered: true,
+        minSentAt: 1_000,
+      }),
+    ).toBe(true);
 
     // 3) hasHumanReady：两位存活真人必须全员准备；若 h2 已出局则仅看存活的 h1；无存活真人时自动放行
     expect(hasHumanReady(snap, ['h1'], ['h1', 'h2', 'b1', 'b2'])).toBe(false);
