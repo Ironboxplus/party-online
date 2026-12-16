@@ -533,7 +533,7 @@ describe('普通话语音挑选', () => {
       audioFactory: factory,
       speech: null,
       fetchBuffer: async (url) => {
-        fetchedClips.push(url);
+        if (url.startsWith('/audio/voice/')) fetchedClips.push(url);
         return fakeBuf;
       },
       edgeTts,
@@ -635,6 +635,7 @@ describe('普通话语音挑选', () => {
       now: t.now,
       edgeTts: brokenEdge,
       fetchBuffer: async (url) => {
+        if (!url.startsWith('/audio/voice/')) return fakeBuf;
         fetchedClips.push(url);
         if (failFirst) {
           failFirst = false;
