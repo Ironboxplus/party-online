@@ -5,6 +5,7 @@
 import * as Popover from '@radix-ui/react-popover';
 import { TriangleAlert } from 'lucide-react';
 import type { ReactElement, ReactNode } from 'react';
+import { AutoMarquee } from './AutoMarquee';
 import { cn } from '../lib/utils';
 
 /** 说明卡片与徽标的配色（阵营 / 状态）。 */
@@ -135,7 +136,7 @@ export function ExplainBadge({ label, glyph, warn, variant = 'chip', testId, dat
         )}
       >
         {glyph && <span className="grid shrink-0 place-items-center">{glyph}</span>}
-        {label && <span className="min-w-0 truncate">{label}</span>}
+        {label && <AutoMarquee className="min-w-0">{label}</AutoMarquee>}
         {warn && <TriangleAlert className="size-3 shrink-0 text-warn" strokeWidth={2.6} />}
       </button>
     </InfoPopover>

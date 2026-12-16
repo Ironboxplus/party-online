@@ -40,6 +40,7 @@ import {
   type GuideTipKind,
 } from '../lib/game-guides';
 import { cn } from '../lib/utils';
+import { AutoMarquee } from './AutoMarquee';
 import { AvalonRoleToken } from '../plugins/avalon/AvalonRoleToken';
 import { ClassicRoleToken } from '../plugins/classic-werewolf/ClassicRoleToken';
 import { RoleToken } from '../plugins/werewolf/RoleToken';
@@ -117,7 +118,7 @@ export function GameGuideSheet({ open, onOpenChange, gameId, initialTab = 'steps
                 {tab === t.id && (
                   <motion.span layoutId="guide-tab-pill" className="absolute inset-0 rounded-lg bg-gold" transition={{ type: 'spring', stiffness: 420, damping: 34 }} />
                 )}
-                <span className="relative">{t.label}</span>
+                <AutoMarquee className="relative">{t.label}</AutoMarquee>
               </button>
             ))}
           </div>

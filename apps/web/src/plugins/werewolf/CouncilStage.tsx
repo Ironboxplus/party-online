@@ -22,6 +22,7 @@ import {
 import { useElementSize } from '../../lib/use-element-size';
 import { cn } from '../../lib/utils';
 import { AstrolabeBackdrop } from '../../components/AstrolabeBackdrop';
+import { AutoMarquee } from '../../components/AutoMarquee';
 import { RingSeatAnchor } from '../../components/MemberSeat';
 import type { SeatVoice } from '../../components/SeatMarks';
 import { NamePill, OutcomeMark, RoleCaptionTag, VoteChip, VotePips } from './Marks';
@@ -829,7 +830,7 @@ function ResultBanner({
       </span>
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-2">
-          <span className="truncate font-serif text-[17px] font-bold tracking-wider text-ivory-50 md:text-[19px]">{reveal.titleZh}</span>
+          <AutoMarquee className="font-serif text-[17px] font-bold tracking-wider text-ivory-50 md:text-[19px]">{reveal.titleZh}</AutoMarquee>
           {me && (
             <span
               className={cn(

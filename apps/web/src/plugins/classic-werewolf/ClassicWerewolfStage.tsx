@@ -39,6 +39,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AstrolabeBackdrop } from '../../components/AstrolabeBackdrop';
+import { AutoMarquee } from '../../components/AutoMarquee';
 import { DeckConfigSheet, type DeckPreset, type DeckRoleOption } from '../../components/DeckConfigSheet';
 import { BadgeItem, BadgeRow, FocusShell } from '../../components/FocusBar';
 import { ExplainBadge, InfoPopover, type InfoTone } from '../../components/InfoPopover';
@@ -376,8 +377,8 @@ function PhaseBar({
           {headline.night ? <Moon className="size-4 fill-current" /> : <Sun className="size-4" />}
         </span>
         <div className="min-w-0 shrink">
-          <div className="truncate text-[14px] font-bold leading-tight text-ivory-50">{headline.title}</div>
-          {headline.subtitle && <div className="truncate text-[11px] leading-tight text-ivory-200/65">{headline.subtitle}</div>}
+          <AutoMarquee as="div" className="text-[14px] font-bold leading-tight text-ivory-50">{headline.title}</AutoMarquee>
+          {headline.subtitle && <AutoMarquee as="div" className="text-[11px] leading-tight text-ivory-200/65">{headline.subtitle}</AutoMarquee>}
         </div>
         <PhaseTimerBar clock={clock} accentClass={headline.night ? 'bg-[#d77a63]' : 'bg-gold'} />
         <button
@@ -440,9 +441,9 @@ function ClassicIdentityFocus({ focus }: { focus: ClassicFocusView }) {
         </InfoPopover>
         <div className="min-w-0 flex-1 leading-tight">
           <div className="flex min-w-0 items-center gap-1.5 text-[11.5px] text-ivory-200/75">
-            <span className="min-w-0 truncate">
+            <AutoMarquee className="min-w-0">
               我的身份：<span className="font-bold text-ivory-50">{focus.roleName}</span>（{focus.campZh}）
-            </span>
+            </AutoMarquee>
             <span
               className={cn(
                 'shrink-0 rounded-full px-1.5 py-px text-[10.5px] font-bold ring-1',
@@ -452,9 +453,9 @@ function ClassicIdentityFocus({ focus }: { focus: ClassicFocusView }) {
               {focus.alive ? '存活' : '已出局'}
             </span>
           </div>
-          <div className="truncate text-[13.5px] font-bold text-ivory-50" title={focus.summary}>
+          <AutoMarquee as="div" className="text-[13.5px] font-bold text-ivory-50" title={focus.summary}>
             {focus.summary}
-          </div>
+          </AutoMarquee>
         </div>
       </div>
       {focus.facts.length > 0 && (
@@ -840,7 +841,7 @@ function WolfChatBox({
         className="flex h-9 min-w-0 items-center gap-2 rounded-full bg-[#2a1215]/80 px-3 text-[12px] ring-1 ring-[#c4553a]/40 md:hidden"
       >
         <span className="shrink-0 font-semibold text-[#f3c2b4]">狼队私聊</span>
-        <span className="min-w-0 flex-1 truncate text-left text-ivory-200/70">{summary}</span>
+        <AutoMarquee className="min-w-0 flex-1 text-left text-ivory-200/70">{summary}</AutoMarquee>
         {messages.length > 0 && (
           <span className="tabular grid h-[18px] min-w-[18px] shrink-0 place-items-center rounded-full bg-[#c4553a] px-1 font-mono text-[10px] font-bold text-ivory-50">
             {messages.length}

@@ -4,6 +4,7 @@ import { NIGHT_PHASE_TO_ROLE, type NightActionPayload, type NightPhaseId, type P
 import { AnimatePresence, motion } from 'motion/react';
 import { ArrowRight, Check, EyeOff, Lock, Play, SkipForward, SlidersHorizontal, Vote, X } from 'lucide-react';
 import type { ReactNode } from 'react';
+import { AutoMarquee } from '../../components/AutoMarquee';
 import { cn } from '../../lib/utils';
 import { WaxSeal } from './Marks';
 import { RoleToken } from './RoleToken';
@@ -120,7 +121,7 @@ export function ActionCenter(p: ActionCenterProps) {
           {role && (
             <span className="shrink-0 rounded-full bg-gold/15 px-1.5 py-0.5 text-[11px] font-bold leading-none text-gold ring-1 ring-gold/45">{roleName(role)}</span>
           )}
-          <span className="truncate">{p.interaction.promptZh}</span>
+          <AutoMarquee>{p.interaction.promptZh}</AutoMarquee>
           {p.interaction.need > 1 && (
             <span className="tabular shrink-0 font-mono text-[12px] text-gold">
               {p.draft.length}/{p.interaction.need}
@@ -155,12 +156,12 @@ export function ActionCenter(p: ActionCenterProps) {
     content = mine ? (
       <Pill tone="done">
         <Check className="size-4 shrink-0 text-speak" strokeWidth={3} />
-        <span className="truncate">已完成 · 闭眼等天亮</span>
+        <AutoMarquee>已完成 · 闭眼等天亮</AutoMarquee>
       </Pill>
     ) : (
       <Pill tone="sleep">
         <EyeOff className="size-4 shrink-0" />
-        <span className="truncate">闭眼 · {stagePhaseName(p.stage)}行动中</span>
+        <AutoMarquee>闭眼 · {stagePhaseName(p.stage)}行动中</AutoMarquee>
       </Pill>
     );
   } else if (p.stage === 'discuss') {
@@ -181,7 +182,7 @@ export function ActionCenter(p: ActionCenterProps) {
       content = (
         <Pill tone="done">
           <WaxSeal />
-          <span className="truncate">已锁票 · 等 {waiting} 人</span>
+          <AutoMarquee>已锁票 · 等 {waiting} 人</AutoMarquee>
         </Pill>
       );
     } else {
@@ -199,7 +200,7 @@ export function ActionCenter(p: ActionCenterProps) {
                 锁定投给
                 <span className="flex min-w-0 items-center gap-1">
                   <Dot seat={target} />
-                  <span className="truncate">{target.name}</span>
+                  <AutoMarquee>{target.name}</AutoMarquee>
                 </span>
               </>
             ) : (

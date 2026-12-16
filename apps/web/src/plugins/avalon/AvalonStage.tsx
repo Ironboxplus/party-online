@@ -17,6 +17,7 @@ import * as Dialog from '@radix-ui/react-dialog';
 import { Check, Eye, Gem, Hourglass, Lock, RotateCcw, ScrollText, Sparkles, Swords, ThumbsDown, ThumbsUp, Trophy, Users, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AstrolabeBackdrop } from '../../components/AstrolabeBackdrop';
+import { AutoMarquee } from '../../components/AutoMarquee';
 import { BadgeItem, BadgeRow, FocusShell } from '../../components/FocusBar';
 import { ExplainBadge, InfoPopover, type InfoTone } from '../../components/InfoPopover';
 import { GoldButton, LobbyReadyStart } from '../../components/LobbyControls';
@@ -558,16 +559,16 @@ function AvalonIdentityFocus({ s, role }: { s: AvalonSnapshot; role: AvalonRoleI
         </InfoPopover>
         <div className="min-w-0 flex-1 leading-tight">
           <div className="flex min-w-0 items-center gap-1.5 text-[11.5px] text-ivory-200/75">
-            <span className="min-w-0 truncate">
+            <AutoMarquee className="min-w-0">
               我的身份：<span className="font-bold text-ivory-50">{def.nameZh}</span>
-            </span>
+            </AutoMarquee>
             <span className="shrink-0 rounded-full px-1.5 py-px text-[10.5px] font-bold text-ivory-50" style={{ background: CAMP_COLOR[camp] }}>
               {CAMP_ZH[camp]}
             </span>
           </div>
-          <div className="truncate text-[13.5px] font-bold text-ivory-50" title={summary}>
+          <AutoMarquee as="div" className="text-[13.5px] font-bold text-ivory-50" title={summary}>
             {summary}
-          </div>
+          </AutoMarquee>
         </div>
       </div>
       {seen.length + lady.length > 0 && (
@@ -706,8 +707,8 @@ function ActionButtons({
             disabled={busy || !aim}
             className="flex h-12 min-w-0 items-center justify-center gap-2 rounded-full bg-[#a8321f] px-5 text-[14px] font-black text-ivory-50 shadow-[0_0_20px_rgba(196,85,58,0.5)] ring-1 ring-[#e58a72]/60 transition active:scale-95 disabled:opacity-50"
           >
-            <Swords className="size-4" />
-            <span className="truncate">{aim ? `刺杀「${nicknameOf(s, aim)}」` : '先点选你认为的梅林'}</span>
+            <Swords className="size-4 shrink-0" />
+            <AutoMarquee>{aim ? `刺杀「${nicknameOf(s, aim)}」` : '先点选你认为的梅林'}</AutoMarquee>
           </button>
         </div>
       );
@@ -881,13 +882,13 @@ function HistorySheet({ open, onOpenChange, s }: { open: boolean; onOpenChange: 
                       {q.teamSize} 人{q.twoFails ? ' · 需 2 败' : ''}
                     </span>
                     {q.record ? (
-                      <span className="min-w-0 flex-1 truncate">
+                      <AutoMarquee className="min-w-0 flex-1">
                         <span className={q.record.outcome === 'success' ? 'text-[#8fb0ea]' : 'text-[#e58a72]'}>{q.record.outcome === 'success' ? '成功' : '失败'}</span>
                         <span className="text-ivory-200/60">
                           {' '}
                           · 失败票 {q.record.failCount} · {q.record.teamPlayerIds.map((id) => nicknameOf(s, id)).join('、')}
                         </span>
-                      </span>
+                      </AutoMarquee>
                     ) : (
                       <span className="text-ivory-200/45">{q.current ? '进行中' : '未开始'}</span>
                     )}

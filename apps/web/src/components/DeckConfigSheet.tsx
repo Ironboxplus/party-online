@@ -7,6 +7,7 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { countDeck, expandDeck, sameDeck, type DeckCounts } from '../lib/deck';
 import { cn } from '../lib/utils';
 import { presentServerText } from '../net/server-text';
+import { AutoMarquee } from './AutoMarquee';
 
 export interface DeckRoleOption<R extends string> {
   readonly id: R;
@@ -178,13 +179,12 @@ export function DeckConfigSheet<R extends string>(p: DeckConfigSheetProps<R>) {
               <span className={cn('tabular shrink-0 font-mono', fitsRoom ? 'text-speak' : validation.valid ? 'text-ivory-200/70' : 'text-warn')}>
                 已选 {draft.length} / 需 {p.target}
               </span>
-              <span
-                className={cn('min-w-0 truncate text-right', validation.valid ? 'text-ivory-200/60' : 'text-warn')}
-                data-testid="role-config-status"
+              <AutoMarquee
+                className={cn('min-w-0 text-right', validation.valid ? 'text-ivory-200/60' : 'text-warn')}
                 title={status}
               >
-                {status}
-              </span>
+                <span data-testid="role-config-status">{status}</span>
+              </AutoMarquee>
             </div>
             {editable ? (
               <div className="flex gap-2">

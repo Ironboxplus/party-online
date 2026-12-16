@@ -25,10 +25,31 @@ export function personaHeaderZh(bot: BotMemberInfo): string {
   return `你是「${bot.nickname}」（风格：${bot.persona.labelZh}——${bot.persona.styleZh}）。${difficultyPromptZh(bot.difficulty)} 严禁透露自己是机器人或模型，公屏发言必须简短自然（10~42字以内），不要长篇大论。`;
 }
 
-export function formatRecentChat(snapshot: GenericRoomSnapshot, limit = 12, minSentAt = 0): string {
+export function formatRecentChat(
+  snapshot: GenericRoomSnapshot,
+  limit = 12,
+  minSentAt = 0,
+  selfPlayerId?: string,
+): string {
   const msgs = snapshot.room.chatMessages.filter((m) => m.sentAt >= minSentAt).slice(-limit);
   if (msgs.length === 0) return '（本局公屏暂无发言）';
-  return msgs.map((m) => `${m.nickname}: ${m.content}`).join('\n');
+  return msgs
+    .map((m) => `${m.nickname}${selfPlayerId && m.playerId === selfPlayerId ? '（你自己）' : ''}: ${m.content}`)
+    .join('\n');
+}
+
+/** 汇总该陪玩在本局公屏已说过的话（跨阶段保留），防止轻量模型忘记自己前面跳过的身份或前后自相矛盾。 */
+export function formatOwnRoundHistory(
+  snapshot: GenericRoomSnapshot,
+  botPlayerId: string,
+  minSentAt = 0,
+  limit = 5,
+): string {
+  const own = snapshot.room.chatMessages
+    .filter((m) => m.sentAt >= minSentAt && m.playerId === botPlayerId)
+    .slice(-limit);
+  if (own.length === 0) return '';
+  return `\n你本局自己说过的话（标有「你自己」的都是你本人，务必保持立场前后一致、不要和自己打架）：\n${own.map((m) => `- ${m.content}`).join('\n')}`;
 }
 
 export function isBotMember(snapshot: GenericRoomSnapshot, playerId: string): boolean {

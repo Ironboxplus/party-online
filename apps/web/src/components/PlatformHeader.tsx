@@ -8,6 +8,7 @@ import { copyText } from '../lib/clipboard';
 import { cn } from '../lib/utils';
 import type { WsStatus } from '../net/platform-client';
 import { AudioSettingsButton } from './AudioSettings';
+import { AutoMarquee } from './AutoMarquee';
 import { useToast } from './Toast';
 
 const WS_LABEL: Record<WsStatus, string> = {
@@ -113,7 +114,7 @@ export function PlatformHeader({ roomCode, gameName, wsStatus, roundActive, onLe
   return (
     <header className="relative z-30 flex h-[52px] shrink-0 items-center gap-1 border-b bg-base-950/95 px-2 sm:gap-1.5 md:h-[60px] md:gap-3 md:px-5">
       <Brand compact />
-      <span className="hidden min-w-0 truncate text-[13px] text-ivory-200/60 md:inline">· {gameName}</span>
+      <AutoMarquee className="hidden min-w-0 text-[13px] text-ivory-200/60 md:block">· {gameName}</AutoMarquee>
       <div className="min-w-0 flex-1" />
       {onOpenGuide && <GuideButton onOpen={onOpenGuide} />}
       <button

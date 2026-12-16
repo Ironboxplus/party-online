@@ -4,6 +4,7 @@ import { SPYFALL_META, type SpyfallLocationSummary, type SpyfallSnapshot } from 
 import { AnimatePresence, motion } from 'motion/react';
 import { Check, Crosshair, Eye, EyeOff, Hourglass, Lock, MapPin, RotateCcw, ThumbsDown, ThumbsUp, Trophy, X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
+import { AutoMarquee } from '../../components/AutoMarquee';
 import { GoldButton, LobbyReadyStart } from '../../components/LobbyControls';
 import { MemberSeat, seatVoiceOf } from '../../components/MemberSeat';
 import { PhaseTimerBar } from '../../components/PhaseTimerBar';
@@ -135,10 +136,10 @@ export function SpyfallStage({ snapshot, room, client, voice, clockOffsetMs, bus
                             className="flex h-7 max-w-full items-center gap-1 rounded-full bg-bad/15 px-2 text-[11px] font-bold text-bad ring-1 ring-bad/40 transition hover:bg-bad/25"
                           >
                             <Crosshair className="size-3 shrink-0" />
-                            <span className="truncate">指认 {m.nickname}</span>
+                            <AutoMarquee>指认 {m.nickname}</AutoMarquee>
                           </button>
                         ) : roleAtEnd ? (
-                          <span className="max-w-full truncate text-[11px] text-ivory-200/70">{roleAtEnd.isSpy ? '间谍' : roleAtEnd.occupationZh}</span>
+                          <AutoMarquee className="max-w-full text-[11px] text-ivory-200/70">{roleAtEnd.isSpy ? '间谍' : roleAtEnd.occupationZh}</AutoMarquee>
                         ) : undefined
                       }
                     />
@@ -274,7 +275,7 @@ function PhaseHint({ view, snapshot }: { view: SpyfallView; snapshot: SpyfallSna
     default:
       text = '本局结束';
   }
-  return <span className="truncate rounded-full bg-base-950/60 px-4 py-2.5 text-[13px] font-semibold text-ivory-100 ring-1 ring-ivory-200/15">{text}</span>;
+  return <AutoMarquee className="rounded-full bg-base-950/60 px-4 py-2.5 text-[13px] font-semibold text-ivory-100 ring-1 ring-ivory-200/15">{text}</AutoMarquee>;
 }
 
 /** 间谍纹章：放大镜 + 兜帽剪影（复用大厅 SpyArt 纹章语汇）。 */
@@ -322,10 +323,10 @@ function SecretBadge({ snapshot, concealed, onToggle }: { snapshot: SpyfallSnaps
       </span>
       <div className={cn('min-w-0 flex-1 transition', concealed && 'select-none blur-md')}>
         <div className="text-[11px] tracking-[0.2em] text-ivory-200/55">{isSpy ? '你的身份' : '秘密地点'}</div>
-        <div className="truncate font-serif text-[20px] font-bold text-ivory-50">{isSpy ? '你是间谍' : (snapshot.myLocation?.nameZh ?? '')}</div>
-        <div className="truncate text-[12px] text-ivory-200/75">
+        <AutoMarquee as="div" className="font-serif text-[20px] font-bold text-ivory-50">{isSpy ? '你是间谍' : (snapshot.myLocation?.nameZh ?? '')}</AutoMarquee>
+        <AutoMarquee as="div" className="text-[12px] text-ivory-200/75">
           {isSpy ? '不知道地点，靠对话推断' : `你的职业：${snapshot.myOccupationZh ?? ''}`}
-        </div>
+        </AutoMarquee>
       </div>
       <button
         type="button"
@@ -379,7 +380,7 @@ function LocationAtlas({
             icon={<Crosshair className="size-4" />}
             className={cn('h-9 text-[13px]', lastChance && 'bg-bad text-base-950')}
           >
-            <span className="max-w-[9rem] truncate">{guessName ? `猜「${guessName}」反杀` : '猜此地点反杀'}</span>
+            <AutoMarquee className="max-w-[9rem]">{guessName ? `猜「${guessName}」反杀` : '猜此地点反杀'}</AutoMarquee>
           </GoldButton>
         )}
       </div>
@@ -444,7 +445,7 @@ function LocationNode({
           {Array.from(loc.nameZh)[0]}
         </span>
       </span>
-      <span className={cn('min-w-0 truncate text-[13px] font-medium text-ivory-100', crossed && 'line-through')}>{loc.nameZh}</span>
+      <AutoMarquee className={cn('min-w-0 flex-1 text-[13px] font-medium text-ivory-100', crossed && 'line-through')}>{loc.nameZh}</AutoMarquee>
       {selected && <Check className="ml-auto size-4 shrink-0 text-bad" strokeWidth={3} />}
       {real && <MapPin className="ml-auto size-4 shrink-0 text-[#6fe0c8]" />}
     </button>

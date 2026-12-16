@@ -6,6 +6,7 @@ import { DRAW_GUESS_META, type DrawGuessFeedEntry, type DrawGuessSnapshot, type 
 import { AnimatePresence, motion } from 'motion/react';
 import { Brush, Check, Eraser, Hourglass, Lightbulb, Paintbrush, RotateCcw, Send, Trash2, Trophy, Undo2 } from 'lucide-react';
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { AutoMarquee } from '../../components/AutoMarquee';
 import { DrawArt } from '../../components/GameArt';
 import { GoldButton, LobbyReadyStart } from '../../components/LobbyControls';
 import { PhaseTimerBar } from '../../components/PhaseTimerBar';
@@ -119,9 +120,9 @@ export function DrawGuessStage({ snapshot, room, client, clockOffsetMs, busy, fo
                 extra={view.isHost ? <RoundsPicker value={rounds} onChange={setRounds} /> : undefined}
               />
             ) : (
-              <span className="truncate rounded-full bg-base-950/60 px-4 py-2.5 text-[13px] font-semibold text-ivory-100 ring-1 ring-ivory-200/15">
+              <AutoMarquee className="rounded-full bg-base-950/60 px-4 py-2.5 text-[13px] font-semibold text-ivory-100 ring-1 ring-ivory-200/15">
                 {phaseHint(view, snapshot)}
-              </span>
+              </AutoMarquee>
             )}
           </div>
           {footerDock}
@@ -151,7 +152,7 @@ function ClueChip({ view, snapshot }: { view: DrawGuessView; snapshot: DrawGuess
       <span data-testid="draw-secret-word" className="flex min-w-0 items-center gap-1.5 rounded-full bg-[#f0a35e]/15 px-2.5 py-1 text-[13px] text-ivory-50 ring-1 ring-[#f0a35e]/50">
         <Brush className="size-3.5 shrink-0 text-[#f0a35e]" />
         <span className="shrink-0 text-ivory-200/70">题目</span>
-        <b className="truncate">{snapshot.mySecretWord.text}</b>
+        <AutoMarquee as="b">{snapshot.mySecretWord.text}</AutoMarquee>
         <span className="shrink-0 text-[11px] text-ivory-200/55">{snapshot.mySecretWord.category}</span>
       </span>
     );
@@ -160,9 +161,9 @@ function ClueChip({ view, snapshot }: { view: DrawGuessView; snapshot: DrawGuess
     return (
       <span className="flex min-w-0 items-center gap-1.5 rounded-full bg-base-900/80 px-2.5 py-1 text-[12px] text-ivory-200/80 ring-1 ring-ivory-200/10">
         <Lightbulb className={cn('size-3.5 shrink-0', snapshot.hintRevealed ? 'text-amber' : 'text-ivory-200/40')} />
-        <span className="truncate">
+        <AutoMarquee>
           {view.drawerName} 作画 · {view.clueZh}
-        </span>
+        </AutoMarquee>
       </span>
     );
   }
@@ -241,7 +242,7 @@ function CanvasOverlay({
           <ol className="flex items-end gap-3">
             {top.map((s) => (
               <li key={s.playerId} className="flex flex-col items-center gap-1">
-                <span className="max-w-[6rem] truncate text-[13px] font-bold text-ivory-50">{s.nickname}</span>
+                <AutoMarquee className="max-w-[6rem] text-[13px] font-bold text-ivory-50">{s.nickname}</AutoMarquee>
                 <span
                   className={cn('grid w-16 place-items-center rounded-t-xl bg-base-900/90 font-mono text-[15px] font-bold ring-1 ring-ivory-200/15', s.rank === 1 ? 'h-20 text-gold' : s.rank === 2 ? 'h-14 text-ivory-100' : 'h-10 text-ivory-200/80')}
                 >

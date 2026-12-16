@@ -374,6 +374,8 @@ export interface Sticker {
   readonly role?: RoleId;
   readonly icon: 'eye' | 'swap';
   readonly mayChange: boolean;
+  /** 常驻在席位角标上的中文短词（如「狼同伴」「查·狼人」「换·强盗」），避免纯图标让人摸不着头脑。 */
+  readonly tag: string;
   readonly tip: string;
 }
 
@@ -410,23 +412,23 @@ export function stickersFrom(knowledge: readonly KnowledgeRecord[], ctx: MemoryC
   const out: Partial<Record<SeatId, Sticker>> = {};
   const name = (s: SeatId) => seatLabel(s, ctx.seats);
   const others = ctx.seats.filter((s) => s.seatId !== ctx.mySeat);
-  const mark = (pids: readonly string[], role: RoleId, tip: string, flag: boolean) => {
+  const mark = (pids: readonly string[], role: RoleId, tag: string, tip: string, flag: boolean) => {
     for (const pid of pids) {
       const seat = ctx.seats.find((s) => s.playerId === pid);
-      if (seat) out[seat.seatId] = { role, icon: 'eye', mayChange: flag, tip: `${tip}${flag ? LATER : ''}` };
+      if (seat) out[seat.seatId] = { role, icon: 'eye', mayChange: flag, tag, tip: `${tip}${flag ? LATER : ''}` };
     }
   };
   for (const k of knowledge) {
     const flag = mayHaveChanged(k, ctx.schedule);
     switch (k.kind) {
       case 'WOLF_ALLIES':
-        mark(wolfAlliesOf(k, ctx, others), 'WEREWOLF', '开局时是狼同伴', flag);
+        mark(wolfAlliesOf(k, ctx, others), 'WEREWOLF', '狼同伴', '开局时是狼同伴', flag);
         break;
       case 'MINION_WOLVES':
-        mark(namedPlayersIn(k.summaryZh, others), 'WEREWOLF', '开局时是狼人', flag);
+        mark(namedPlayersIn(k.summaryZh, others), 'WEREWOLF', '见·狼人', '开局时是狼人', flag);
         break;
       case 'MASON_ALLIES':
-        mark(namedPlayersIn(k.summaryZh, others), 'MASON', '开局时是守夜人同伴', flag);
+        mark(namedPlayersIn(k.summaryZh, others), 'MASON', '守同伴', '开局时是守夜人同伴', flag);
         break;
       case 'LONE_WOLF_PEEK':
       case 'SEER_CENTER_PEEK':
@@ -437,6 +439,7 @@ export function stickersFrom(knowledge: readonly KnowledgeRecord[], ctx: MemoryC
             role: c.roleId,
             icon: 'eye',
             mayChange: change,
+            tag: `查·${roleName(c.roleId)}`,
             tip: `查验时${name(c.seatId)}是${roleName(c.roleId)}${change ? LATER : ''}`,
           };
         }
@@ -450,11 +453,18 @@ export function stickersFrom(knowledge: readonly KnowledgeRecord[], ctx: MemoryC
             role: got.roleId,
             icon: 'swap',
             mayChange: mine,
+            tag: `窃·${roleName(got.roleId)}`,
             tip: `${target ? `从${name(target)}` : ''}窃得${roleName(got.roleId)}${mine ? LATER : ''}`,
           };
         }
         if (target && ctx.myInitialRole) {
-          out[target] = { role: ctx.myInitialRole, icon: 'swap', mayChange: flag, tip: `交给${name(target)}的是${roleName(ctx.myInitialRole)}` };
+          out[target] = {
+            role: ctx.myInitialRole,
+            icon: 'swap',
+            mayChange: flag,
+            tag: `换·${roleName(ctx.myInitialRole)}`,
+            tip: `交给${name(target)}的是${roleName(ctx.myInitialRole)}`,
+          };
         }
         break;
       }
@@ -462,8 +472,8 @@ export function stickersFrom(knowledge: readonly KnowledgeRecord[], ctx: MemoryC
         const pair = k.swappedSeats;
         if (pair) {
           const tip = `你调换了${name(pair[0])}和${name(pair[1])}的身份`;
-          out[pair[0]] = { icon: 'swap', mayChange: false, tip };
-          out[pair[1]] = { icon: 'swap', mayChange: false, tip };
+          out[pair[0]] = { icon: 'swap', mayChange: false, tag: '已调换', tip };
+          out[pair[1]] = { icon: 'swap', mayChange: false, tag: '已调换', tip };
         }
         break;
       }
@@ -471,9 +481,20 @@ export function stickersFrom(knowledge: readonly KnowledgeRecord[], ctx: MemoryC
         const center = k.swappedSeats?.find(isCenterSeatId);
         if (center && ctx.mySeat) {
           const mine = mySeatLaterSwaps(k, ctx).length > 0;
-          out[ctx.mySeat] = { icon: 'swap', mayChange: mine, tip: `你与${name(center)}盲换了身份，新身份未知${mine ? LATER : ''}` };
+          out[ctx.mySeat] = {
+            icon: 'swap',
+            mayChange: mine,
+            tag: '已盲换',
+            tip: `你与${name(center)}盲换了身份，新身份未知${mine ? LATER : ''}`,
+          };
           if (ctx.myInitialRole) {
-            out[center] = { role: ctx.myInitialRole, icon: 'swap', mayChange: false, tip: `${name(center)}现在是你换出的${roleName(ctx.myInitialRole)}` };
+            out[center] = {
+              role: ctx.myInitialRole,
+              icon: 'swap',
+              mayChange: false,
+              tag: `换·${roleName(ctx.myInitialRole)}`,
+              tip: `${name(center)}现在是你换出的${roleName(ctx.myInitialRole)}`,
+            };
           }
         }
         break;
@@ -485,6 +506,7 @@ export function stickersFrom(knowledge: readonly KnowledgeRecord[], ctx: MemoryC
             role: seen.roleId,
             icon: 'eye',
             mayChange: false,
+            tag: `现·${roleName(seen.roleId)}`,
             tip: seen.roleId === 'INSOMNIAC' ? '天亮前查看：你仍是失眠者' : `天亮前查看：你已变成${roleName(seen.roleId)}`,
           };
         }

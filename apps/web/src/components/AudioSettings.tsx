@@ -8,6 +8,7 @@ import type { ReactNode } from 'react';
 import { backendLabelZh, getEdgeTtsRuntime, useEdgeTtsState, type EdgeTtsSnapshot } from '../lib/edge-tts-runtime';
 import { getGameAudio, useAudioPrefs, type AudioPrefs } from '../lib/game-audio';
 import { cn } from '../lib/utils';
+import { AutoMarquee } from './AutoMarquee';
 
 export function AudioSettingsButton() {
   const prefs = useAudioPrefs();
@@ -161,7 +162,7 @@ export function AudioSettingsButton() {
                 </div>
                 <div className="flex items-center gap-1.5 text-[11px] text-ivory-200/65">
                   <LoaderCircle className="size-3 shrink-0 animate-spin text-gold" />
-                  <span className="min-w-0 flex-1 truncate">{edge.stageZh}</span>
+                  <AutoMarquee className="min-w-0 flex-1">{edge.stageZh}</AutoMarquee>
                   <span className="tabular shrink-0 font-mono text-gold/85">{edgePercent}%</span>
                 </div>
               </div>
@@ -301,7 +302,7 @@ function SecondaryButton({
       )}
     >
       {icon}
-      <span className="truncate">{children}</span>
+      <AutoMarquee>{children}</AutoMarquee>
     </button>
   );
 }

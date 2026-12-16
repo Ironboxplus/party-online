@@ -4,6 +4,7 @@ import {
   ChatEngagementGate,
   RoomActionLedger,
   buildReactiveSystemPrompt,
+  formatOwnRoundHistory,
   formatRecentChat,
   isBotMember,
   parseReactiveDecision,
@@ -132,7 +133,9 @@ export class SpyfallBotDriver implements GameBotDriver {
       : '';
     const phaseKey = `${g.roundId}:${g.phase}:${accKey}`;
     const roundStart = ctx.bridge.getRoundStartedAt(ctx.roomCode);
-    const ownHint = this.gate.formatOwnSpokenHint(ctx.roomCode, phaseKey, ctx.bot.playerId);
+    const ownHint =
+      formatOwnRoundHistory(snap!, ctx.bot.playerId, roundStart) ||
+      this.gate.formatOwnSpokenHint(ctx.roomCode, phaseKey, ctx.bot.playerId);
 
     const res = await ctx.llm.completeJson({
       difficulty: ctx.bot.difficulty,
@@ -143,7 +146,7 @@ export class SpyfallBotDriver implements GameBotDriver {
         ',"accuseNickname":null或"指认昵称","targetNickname":null或"终局投票昵称"',
       ),
       userPrompt:
-        `阶段：${g.phase}，其他玩家：${others.map((m) => m.nickname).join('、')}。\n公屏：\n${formatRecentChat(snap!, 12, roundStart)}${ownHint}\n` +
+        `阶段：${g.phase}，其他玩家：${others.map((m) => m.nickname).join('、')}。\n公屏：\n${formatRecentChat(snap!, 12, roundStart, ctx.bot.playerId)}${ownHint}\n` +
         (triggerMsg
           ? `刚刚「${triggerMsg.nickname}」说：“${triggerMsg.content}”。请自主决定回答、反问、发起指认或沉默观察。`
           : '刚进入审讯，请挑一位玩家问一个巧妙的问题，或选择先沉默听别人说。'),
@@ -203,7 +206,7 @@ export class SpyfallBotDriver implements GameBotDriver {
     const res = await ctx.llm.completeJson({
       difficulty: ctx.bot.difficulty,
       systemPrompt: `${personaHeaderZh(ctx.bot)} 「${acc.accuserNickname}」指认「${acc.targetNickname}」是间谍，你是否赞成？只输出 JSON：{"thought":"理由","agree":true或false}`,
-      userPrompt: `我的身份：${g.myRole}。公屏：\n${formatRecentChat(snap!, 10, roundStart)}`,
+      userPrompt: `我的身份：${g.myRole}。公屏：\n${formatRecentChat(snap!, 10, roundStart, ctx.bot.playerId)}`,
     });
     if (typeof res?.thought === 'string') ctx.bridge.recordBotThought(ctx.roomCode, ctx.bot.playerId, '指认表决', res.thought);
     const agree = typeof res?.agree === 'boolean' ? res.agree : g.myRole === 'SPY' ? true : Math.random() < 0.5;
@@ -221,7 +224,7 @@ export class SpyfallBotDriver implements GameBotDriver {
     const res = await ctx.llm.completeJson({
       difficulty: ctx.bot.difficulty,
       systemPrompt: `${personaHeaderZh(ctx.bot)} 谁是间谍终局投票，请选择你认为最像间谍的人。只输出 JSON：{"thought":"理由","targetNickname":"昵称"}`,
-      userPrompt: `我的身份：${g.myRole}。候选人：${others.map((m) => m.nickname).join('、')}。\n公屏：\n${formatRecentChat(snap!, 12, roundStart)}`,
+      userPrompt: `我的身份：${g.myRole}。候选人：${others.map((m) => m.nickname).join('、')}。\n公屏：\n${formatRecentChat(snap!, 12, roundStart, ctx.bot.playerId)}`,
     });
     if (typeof res?.thought === 'string') ctx.bridge.recordBotThought(ctx.roomCode, ctx.bot.playerId, '终局指认', res.thought);
     const tid = resolvePlayerId(res?.targetNickname, others) ?? pickRandom(others)!.playerId;
@@ -237,7 +240,7 @@ export class SpyfallBotDriver implements GameBotDriver {
     const res = await ctx.llm.completeJson({
       difficulty: ctx.bot.difficulty,
       systemPrompt: `${personaHeaderZh(ctx.bot)} 你是间谍，请根据公屏对话猜出真实地点进行反杀！只输出 JSON：{"thought":"推理","locationName":"地点中文名"}`,
-      userPrompt: `候选地点：${locs.map((l) => l.nameZh).join('、')}。\n公屏：\n${formatRecentChat(snap!, 16, roundStart)}`,
+      userPrompt: `候选地点：${locs.map((l) => l.nameZh).join('、')}。\n公屏：\n${formatRecentChat(snap!, 16, roundStart, ctx.bot.playerId)}`,
     });
     if (typeof res?.thought === 'string') ctx.bridge.recordBotThought(ctx.roomCode, ctx.bot.playerId, '间谍反猜', res.thought);
     const name = typeof res?.locationName === 'string' ? res.locationName.trim() : '';

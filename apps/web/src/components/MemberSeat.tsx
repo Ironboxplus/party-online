@@ -7,6 +7,7 @@ import type { ReactNode } from 'react';
 import { initialOf, tintOf } from '../lib/player-colors';
 import { cn } from '../lib/utils';
 import { ExplainBadge } from './InfoPopover';
+import { AutoMarquee } from './AutoMarquee';
 import { MicBadge, ReadyMark, SpeakRing, type SeatVoice } from './SeatMarks';
 
 const rim = (deg: number) => {
@@ -166,7 +167,7 @@ export function MemberSeat(p: MemberSeatProps) {
         ) : (
           <span className="ml-1 size-1.5 shrink-0 rounded-full" style={{ background: tint.color }} />
         )}
-        <span className={cn('min-w-0 truncate', p.ghost && 'text-ivory-200/55 line-through decoration-ivory-200/40')}>{p.member.nickname}</span>
+        <AutoMarquee className={cn('min-w-0 flex-1', p.ghost && 'text-ivory-200/55 line-through decoration-ivory-200/40')}>{p.member.nickname}</AutoMarquee>
         {p.isMe && (
           <span className="shrink-0 rounded-full px-1 text-[10px] font-bold text-base-950" style={{ background: tint.color }}>
             你

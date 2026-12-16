@@ -32,6 +32,7 @@ import {
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import { AutoMarquee } from '../../components/AutoMarquee';
 import { GoldButton, LobbyReadyStart } from '../../components/LobbyControls';
 import { MemberSeat, seatVoiceOf } from '../../components/MemberSeat';
 import { isEditableTarget, useAnimationLoop, useCanvasSurface, type CanvasSurface } from '../../lib/canvas-surface';
@@ -610,7 +611,7 @@ function BubbleArena({
           <Flame className="size-3.5" />
           {difficultyLabel(s.difficulty)}
         </span>
-        <span className="hidden truncate text-[12px] text-ivory-200/65 sm:inline">{BUBBLE_PHASE_ZH[s.phase]}</span>
+        <AutoMarquee className="hidden text-[12px] text-ivory-200/65 sm:block">{BUBBLE_PHASE_ZH[s.phase]}</AutoMarquee>
         <span data-testid="bubble-pressure-timer" className="tabular flex h-7 shrink-0 items-center gap-1 rounded-full bg-base-950/70 px-2 font-mono text-[12px] text-ivory-100 ring-1 ring-ivory-200/15">
           <Hourglass className="size-3.5 text-amber" />
           <span className="font-sans">压顶</span>
@@ -828,7 +829,7 @@ function OpponentCard({ p, registerBoard }: { p: BubbleBattlePlayerView; registe
     >
       <header className="flex min-w-0 items-center gap-1.5">
         <span className="size-2.5 shrink-0 rounded-full" style={{ background: tint.color }} />
-        <span className="min-w-0 flex-1 truncate text-[13px] font-semibold text-ivory-50">{p.nickname}</span>
+        <AutoMarquee className="min-w-0 flex-1 text-[13px] font-semibold text-ivory-50">{p.nickname}</AutoMarquee>
         <span className="tabular shrink-0 font-mono text-[13px] font-bold text-ivory-100">{p.score}</span>
       </header>
       <div className="relative aspect-[320/540] w-full touch-none select-none overflow-hidden rounded-xl">
@@ -873,7 +874,7 @@ function OpponentChip({ p, registerBoard }: { p: BubbleBattlePlayerView; registe
       <div className="flex w-[76px] min-w-0 flex-col gap-0.5">
         <span className="flex min-w-0 items-center gap-1">
           <span className="size-2 shrink-0 rounded-full" style={{ background: tint.color }} />
-          <span className="min-w-0 truncate text-[12px] font-semibold text-ivory-50">{p.nickname}</span>
+          <AutoMarquee className="min-w-0 flex-1 text-[12px] font-semibold text-ivory-50">{p.nickname}</AutoMarquee>
         </span>
         <span className="tabular font-mono text-[12px] text-ivory-100">{p.alive ? p.score : '出局'}</span>
         <span className="h-1.5 w-full overflow-hidden rounded-full bg-ivory-200/10" title="血线压力">
@@ -907,7 +908,7 @@ function BubbleResult({ s, client, busy, isHost, footerDock }: { s: BubbleBattle
             </span>
             <div className="min-w-0 flex-1">
               <div className="text-[12px] tracking-[0.2em] text-ivory-200/60">本局冠军</div>
-              <div className="truncate font-serif text-[22px] font-bold tracking-wider text-ivory-50">{champ?.nickname ?? '无人'}</div>
+              <AutoMarquee as="div" className="font-serif text-[22px] font-bold tracking-wider text-ivory-50">{champ?.nickname ?? '无人'}</AutoMarquee>
               {mine && <div className="mt-0.5 text-[12px] text-ivory-200/75">你获得第 {mine.rank} 名 · {mine.score} 分</div>}
             </div>
             <span className="hidden shrink-0 rounded-full bg-base-950/60 px-2 py-1 text-[11px] text-ivory-200/70 ring-1 ring-ivory-200/15 sm:block">{difficultyLabel(s.difficulty)}</span>
@@ -934,7 +935,7 @@ function BubbleResult({ s, client, busy, isHost, footerDock }: { s: BubbleBattle
                   <span className="tabular text-center font-mono text-[14px] font-bold text-ivory-100">{r.rank}</span>
                   <span className="flex min-w-0 items-center gap-1.5">
                     <span className="size-2.5 shrink-0 rounded-full" style={{ background: tintOf(r.colorIndex).color }} />
-                    <span className="min-w-0 truncate text-[13px] font-semibold text-ivory-50">{r.nickname}</span>
+                    <AutoMarquee className="min-w-0 flex-1 text-[13px] font-semibold text-ivory-50">{r.nickname}</AutoMarquee>
                     {r.isMe && <span className="shrink-0 rounded-full bg-gold px-1 text-[10px] font-bold text-base-950">你</span>}
                     {!r.alive && <span className="shrink-0 text-[10px] text-ivory-200/55">出局</span>}
                   </span>

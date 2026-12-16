@@ -4,6 +4,7 @@ import {
   ChatEngagementGate,
   RoomActionLedger,
   buildReactiveSystemPrompt,
+  formatOwnRoundHistory,
   formatRecentChat,
   hasHumanReady,
   isBotMember,
@@ -161,7 +162,9 @@ export class OneNightWerewolfBotDriver implements GameBotDriver {
 
     const phaseKey = `${g.roundId}:${g.phase}:`;
     const roundStart = ctx.bridge.getRoundStartedAt(ctx.roomCode);
-    const ownHint = this.gate.formatOwnSpokenHint(ctx.roomCode, phaseKey, ctx.bot.playerId);
+    const ownHint =
+      formatOwnRoundHistory(snap!, ctx.bot.playerId, roundStart) ||
+      this.gate.formatOwnSpokenHint(ctx.roomCode, phaseKey, ctx.bot.playerId);
     const res = await ctx.llm.completeJson({
       difficulty: ctx.bot.difficulty,
       systemPrompt: buildReactiveSystemPrompt(
@@ -171,7 +174,7 @@ export class OneNightWerewolfBotDriver implements GameBotDriver {
         ',"targetNickname":null或"目标昵称"',
       ),
       userPrompt:
-        `阶段：${g.phase}。我的初始角色：${g.myInitialRole ?? '未知'}。夜晚记录：${knowledge}。其他玩家：${shuffleCopy(others).map((s) => s.occupantNickname ?? '').join('、')}。\n公屏：\n${formatRecentChat(snap!, 10, roundStart)}${ownHint}\n` +
+        `阶段：${g.phase}。我的初始角色：${g.myInitialRole ?? '未知'}。夜晚记录：${knowledge}。其他玩家：${shuffleCopy(others).map((s) => s.occupantNickname ?? '').join('、')}。\n公屏：\n${formatRecentChat(snap!, 10, roundStart, ctx.bot.playerId)}${ownHint}\n` +
         (triggerMsg ? `刚刚「${triggerMsg.nickname}」说：“${triggerMsg.content}”。请决定你的反应。` : '天亮了，请报出你的声明或试探别人。'),
     });
 
@@ -230,7 +233,7 @@ export class OneNightWerewolfBotDriver implements GameBotDriver {
     const res = await ctx.llm.completeJson({
       difficulty: ctx.bot.difficulty,
       systemPrompt: `${personaHeaderZh(ctx.bot)} 一夜狼人杀进入投票，请选择要投出的玩家。只输出 JSON：{"thought":"理由","targetNickname":"昵称"}`,
-      userPrompt: `我的初始角色：${g.myInitialRole}。夜晚情报：${knowledge}。可选目标：${shuffleCopy(others).map((s) => s.occupantNickname ?? '').join('、')}。\n公屏：\n${formatRecentChat(snap!, 10, roundStart)}`,
+      userPrompt: `我的初始角色：${g.myInitialRole}。夜晚情报：${knowledge}。可选目标：${shuffleCopy(others).map((s) => s.occupantNickname ?? '').join('、')}。\n公屏：\n${formatRecentChat(snap!, 10, roundStart, ctx.bot.playerId)}${formatOwnRoundHistory(snap!, ctx.bot.playerId, roundStart)}`,
     });
     const afterSnap = ctx.bridge.getPrivateSnapshot(ctx.roomCode, ctx.bot.playerId);
     const ag = afterSnap ? asOnw(afterSnap.game) : null;

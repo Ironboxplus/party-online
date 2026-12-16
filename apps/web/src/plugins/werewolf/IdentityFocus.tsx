@@ -5,6 +5,7 @@
 import { ROLE_DICTIONARY, type RoleId, type SeatId, type Team } from '@online/shared';
 import { ArrowLeftRight, ArrowRight, Eye, EyeOff, Info, SkipForward, TriangleAlert, Users } from 'lucide-react';
 import type { ReactElement, ReactNode } from 'react';
+import { AutoMarquee } from '../../components/AutoMarquee';
 import { BadgeItem, BadgeRow, FocusShell } from '../../components/FocusBar';
 import { ExplainBadge, InfoPopover, type InfoTone } from '../../components/InfoPopover';
 import { oneNightSkillOf } from '../../lib/game-guides';
@@ -146,13 +147,13 @@ export function IdentityFocusBar({
           {covered ? (
             <>
               <div className="text-[11.5px] text-ivory-200/70">身份已遮住</div>
-              <div className="truncate text-[13px] font-bold text-ivory-100">点右侧眼睛或自己的席位重新显示</div>
+              <AutoMarquee as="div" className="text-[13px] font-bold text-ivory-100">点右侧眼睛或自己的席位重新显示</AutoMarquee>
             </>
           ) : (
             <>
-              <div className="truncate text-[11.5px] text-ivory-200/75">
+              <AutoMarquee as="div" className="text-[11.5px] text-ivory-200/75">
                 初始身份：<span className="font-bold text-ivory-50">{def.nameZh}</span>（{def.teamNameZh}）
-              </div>
+              </AutoMarquee>
               <FocusStatus focus={focus} />
             </>
           )}
@@ -202,9 +203,9 @@ function FocusStatus({ focus }: { focus: IdentityFocus }) {
         <>
           <span className="shrink-0">初始：{init}</span>
           {arrow}
-          <span className="min-w-0 truncate">
+          <AutoMarquee className="min-w-0">
             现持：<span className="text-gold">{focus.current ? roleName(focus.current) : '？'}</span>
-          </span>
+          </AutoMarquee>
         </>
       );
       break;
@@ -213,9 +214,9 @@ function FocusStatus({ focus }: { focus: IdentityFocus }) {
         <>
           <span className="shrink-0">初始：{init}</span>
           {arrow}
-          <span className="min-w-0 truncate">
+          <AutoMarquee className="min-w-0">
             终态：<span className={focus.changed ? 'text-gold' : undefined}>{focus.changed && focus.current ? roleName(focus.current) : `仍是${init}`}</span>
-          </span>
+          </AutoMarquee>
         </>
       );
       break;
@@ -224,19 +225,19 @@ function FocusStatus({ focus }: { focus: IdentityFocus }) {
         <>
           <span className="shrink-0">初始：{init}</span>
           {arrow}
-          <span className="min-w-0 truncate text-gold">已与{focus.swapZh}换位（新身份未知）</span>
+          <AutoMarquee className="min-w-0 text-gold">已与{focus.swapZh}换位（新身份未知）</AutoMarquee>
         </>
       );
       break;
     case 'troubled':
       body = (
-        <span className="min-w-0 truncate">
+        <AutoMarquee className="min-w-0">
           初始：{init} · 已互换 <span className="text-gold">{focus.swapZh}</span>
-        </span>
+        </AutoMarquee>
       );
       break;
     case 'steady':
-      body = <span className="min-w-0 truncate">暂无本人变动线索，按「{init}」身份推理</span>;
+      body = <AutoMarquee className="min-w-0">暂无本人变动线索，按「{init}」身份推理</AutoMarquee>;
       break;
   }
   return (
@@ -260,7 +261,7 @@ export function ResolutionChain({ reveal, seats, mySeat }: { reveal: RevealView;
     <FocusShell testId="werewolf-resolution-chain">
       <div className="flex min-w-0 items-center gap-2 md:flex-none">
         <span className="shrink-0 font-serif text-[14px] font-bold tracking-wider text-gold">结算因果</span>
-        <span className="min-w-0 truncate text-[11.5px] text-ivory-200/70">按发生顺序：谁把谁换成了谁</span>
+        <AutoMarquee className="min-w-0 text-[11.5px] text-ivory-200/70">按发生顺序：谁把谁换成了谁</AutoMarquee>
       </div>
       <BadgeRow label="结算因果链">
         {myCaption && myInitial && myFinal && (

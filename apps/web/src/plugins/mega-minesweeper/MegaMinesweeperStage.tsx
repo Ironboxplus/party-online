@@ -24,6 +24,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from 'react';
+import { AutoMarquee } from '../../components/AutoMarquee';
 import { GoldButton, LobbyReadyStart } from '../../components/LobbyControls';
 import { MemberSeat, seatVoiceOf } from '../../components/MemberSeat';
 import { PhaseTimerBar } from '../../components/PhaseTimerBar';
@@ -230,7 +231,7 @@ function MinesweeperLobby({
                       active ? 'bg-gold/15 ring-gold/70' : 'bg-base-950/55 ring-ivory-200/12 enabled:hover:bg-base-800',
                     )}
                   >
-                    <span className={cn('truncate text-[14px] font-bold', active ? 'text-gold' : 'text-ivory-50')}>{presetTitle(p.id)}</span>
+                    <AutoMarquee className={cn('text-[14px] font-bold', active ? 'text-gold' : 'text-ivory-50')}>{presetTitle(p.id)}</AutoMarquee>
                     <span className="tabular shrink-0 text-[12px] text-ivory-200/65">{presetSpec(p)}</span>
                   </button>
                 );
@@ -883,7 +884,7 @@ function Leaderboard({
               <div className="flex min-w-0 items-center gap-1.5">
                 <span className="tabular w-4 shrink-0 text-center font-mono text-[12px] font-bold text-ivory-200/70">{p.rank}</span>
                 <span className="size-2.5 shrink-0 rounded-full" style={{ background: tint.color }} />
-                <span className="max-w-[64px] truncate text-[12px] font-semibold text-ivory-50 md:max-w-none md:flex-1 md:text-[13px]">{p.nickname}</span>
+                <AutoMarquee className="max-w-[64px] text-[12px] font-semibold text-ivory-50 md:max-w-none md:flex-1 md:text-[13px]">{p.nickname}</AutoMarquee>
                 {stunned && <Zap className="size-3.5 shrink-0 text-[#f87171]" aria-label="眩晕中" />}
                 {race && p.finishedAt !== null && <Trophy className="size-3.5 shrink-0 text-gold" aria-label="已清盘" />}
                 <span className="tabular shrink-0 font-mono text-[13px] font-bold text-ivory-50 md:ml-auto">{p.score}</span>
@@ -1026,7 +1027,7 @@ function ResultPanel({ s }: { s: MegaMinesweeperSnapshot }) {
         </span>
         <div className="min-w-0 flex-1">
           <div className="text-[12px] tracking-[0.2em] text-ivory-200/60">{winners.length > 1 ? '并列冠军' : '本局冠军'}</div>
-          <div className="truncate font-serif text-[20px] font-bold tracking-wider text-ivory-50">{winners.length ? winners.map((w) => w.nickname).join('、') : '无人'}</div>
+          <AutoMarquee as="div" className="font-serif text-[20px] font-bold tracking-wider text-ivory-50">{winners.length ? winners.map((w) => w.nickname).join('、') : '无人'}</AutoMarquee>
           <div className="text-[12px] text-ivory-200/70">
             {s.endReason ? MINESWEEPER_END_REASON_ZH[s.endReason] : '对局结束'}
             {mine && ` · 你第 ${mine.rank} 名 · ${mine.score} 分`}

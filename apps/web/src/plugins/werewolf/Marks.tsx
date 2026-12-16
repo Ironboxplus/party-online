@@ -4,6 +4,7 @@ import { motion } from "motion/react";
 import { ArrowLeftRight, ArrowRight, Lock, Skull, TriangleAlert, Trophy, Vote, X } from "lucide-react";
 import type { RoleId } from "@online/shared";
 import type { ReactNode } from "react";
+import { AutoMarquee } from "../../components/AutoMarquee";
 import { Tip } from "../../components/Tip";
 import { cn } from "../../lib/utils";
 import { RoleNameTag, RoleToken, tagFontFor } from "./RoleToken";
@@ -37,8 +38,9 @@ export function RoleCaptionTag({ caption, maxWidth, anchor }: { caption: RoleCap
   );
 }
 
-/** 只有本人可见的观测印记：琥珀虚线圆环，表示"当时看到的"，不是席位现状。 */
+/** 只有本人可见的观测印记：带中文短词（如「狼同伴」「查·狼人」「窃·强盗」），悬停/轻点看完整说明。 */
 export function MemoryMark({ sticker, size = 30, className }: { sticker: Sticker; size?: number; className?: string }) {
+  const iconPx = Math.max(15, Math.min(20, Math.round(size * 0.62)));
   return (
     <Tip text={sticker.tip}>
       <motion.span
@@ -46,24 +48,20 @@ export function MemoryMark({ sticker, size = 30, className }: { sticker: Sticker
         initial={{ scale: 0.3, opacity: 0 }}
         animate={{ scale: 1, opacity: 1 }}
         transition={{ type: "spring", stiffness: 260, damping: 16, delay: 0.2 }}
-        className={cn("absolute z-20 grid place-items-center rounded-full border-[1.5px] border-dashed border-amber bg-base-900/95 shadow-lg", className)}
-        style={{ width: size, height: size }}
+        className={cn(
+          "absolute z-20 inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-dashed border-amber/90 bg-base-950/95 py-0.5 pl-0.5 pr-1.5 shadow-lg",
+          className,
+        )}
       >
-        {sticker.role ? (
-          <RoleToken role={sticker.role} size={size - 7} />
-        ) : (
-          <ArrowLeftRight className="text-amber" style={{ width: size * 0.48, height: size * 0.48 }} strokeWidth={2.6} />
-        )}
-        {sticker.role && sticker.icon === "swap" && (
-          <span className="absolute -left-1 -top-1 grid size-[14px] place-items-center rounded-full bg-amber text-base-950">
-            <ArrowLeftRight className="size-[9px]" strokeWidth={3} />
-          </span>
-        )}
-        {sticker.mayChange && (
-          <span className="absolute -bottom-1 -right-1 grid size-[15px] place-items-center rounded-full bg-base-950 ring-1 ring-warn/70">
-            <TriangleAlert className="size-[10px] text-warn" strokeWidth={2.6} />
-          </span>
-        )}
+        <span className="relative grid shrink-0 place-items-center">
+          {sticker.role ? (
+            <RoleToken role={sticker.role} size={iconPx} />
+          ) : (
+            <ArrowLeftRight className="text-amber" style={{ width: iconPx * 0.72, height: iconPx * 0.72 }} strokeWidth={2.6} />
+          )}
+        </span>
+        <span className="text-[10px] font-bold leading-none text-amber">{sticker.tag}</span>
+        {sticker.mayChange && <TriangleAlert className="size-2.5 shrink-0 text-warn" strokeWidth={2.6} />}
       </motion.span>
     </Tip>
   );
@@ -102,7 +100,7 @@ export function NamePill({ seat, maxWidth, children }: { seat: SeatInfo; maxWidt
       <span className="tabular grid size-4 shrink-0 place-items-center rounded-full font-mono text-[10px] font-bold text-base-950" style={{ background: m.color }}>
         {m.seatNo}
       </span>
-      <span className="min-w-0 truncate">{m.name}</span>
+      <AutoMarquee className="min-w-0 flex-1">{m.name}</AutoMarquee>
       {me && (
         <span className="shrink-0 rounded-full px-1 text-[10px] font-bold text-base-950" style={{ background: m.color }}>
           你

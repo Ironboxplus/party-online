@@ -4,6 +4,7 @@ import {
   ChatEngagementGate,
   RoomActionLedger,
   buildReactiveSystemPrompt,
+  formatOwnRoundHistory,
   formatRecentChat,
   isBotMember,
   parseReactiveDecision,
@@ -115,7 +116,7 @@ export class AvalonBotDriver implements GameBotDriver {
     const res = await ctx.llm.completeJson({
       difficulty: ctx.bot.difficulty,
       systemPrompt: `${personaHeaderZh(ctx.bot)} 你是阿瓦隆队长，需要提名 ${size} 人车队。只输出 JSON：{"thought":"考量","chat":"提名说明(28字内)","teamNicknames":["昵称1",...]}`,
-      userPrompt: `第${g.currentQuestNumber}轮（需${size}人），我的身份：${g.myRole}（${g.myAlignment}），视野已知：${knownSummary}。玩家：${shuffleCopy(g.players).map((p) => p.nickname).join('、')}。\n公屏：\n${formatRecentChat(snap!, 10, roundStart)}`,
+      userPrompt: `第${g.currentQuestNumber}轮（需${size}人），我的身份：${g.myRole}（${g.myAlignment}），视野已知：${knownSummary}。玩家：${shuffleCopy(g.players).map((p) => p.nickname).join('、')}。\n公屏：\n${formatRecentChat(snap!, 10, roundStart, ctx.bot.playerId)}${formatOwnRoundHistory(snap!, ctx.bot.playerId, roundStart)}`,
     });
     const afterSnap = ctx.bridge.getPrivateSnapshot(ctx.roomCode, ctx.bot.playerId);
     const ag = afterSnap ? asAvalon(afterSnap.game) : null;
@@ -155,7 +156,7 @@ export class AvalonBotDriver implements GameBotDriver {
     const res = await ctx.llm.completeJson({
       difficulty: ctx.bot.difficulty,
       systemPrompt: `${personaHeaderZh(ctx.bot)} 阿瓦隆圆桌表决（连续5次否决红方直接胜）。只输出 JSON：{"thought":"想法","approve":true或false}`,
-      userPrompt: `第${g.currentQuestNumber}轮（已连续否决${g.rejectedCount}次），我的身份：${g.myRole}（${g.myAlignment}），视野已知：${knownSummary}，提议车队：${teamNames.join('、')}。\n公屏：\n${formatRecentChat(snap!, 10, roundStart)}`,
+      userPrompt: `第${g.currentQuestNumber}轮（已连续否决${g.rejectedCount}次），我的身份：${g.myRole}（${g.myAlignment}），视野已知：${knownSummary}，提议车队：${teamNames.join('、')}。\n公屏：\n${formatRecentChat(snap!, 10, roundStart, ctx.bot.playerId)}`,
     });
     const afterSnap = ctx.bridge.getPrivateSnapshot(ctx.roomCode, ctx.bot.playerId);
     const ag = afterSnap ? asAvalon(afterSnap.game) : null;
@@ -200,7 +201,7 @@ export class AvalonBotDriver implements GameBotDriver {
     const res = await ctx.llm.completeJson({
       difficulty: ctx.bot.difficulty,
       systemPrompt: `${personaHeaderZh(ctx.bot)} 你是阿瓦隆刺客，蓝方三胜，请根据发言找出梅林刺杀！只输出 JSON：{"thought":"推理","chat":"刺杀宣言(20字内)","targetNickname":"梅林嫌疑人昵称"}`,
-      userPrompt: `候选好人：${pool.map((p) => p.nickname).join('、')}。\n公屏：\n${formatRecentChat(snap!, 14, roundStart)}`,
+      userPrompt: `候选好人：${pool.map((p) => p.nickname).join('、')}。\n公屏：\n${formatRecentChat(snap!, 14, roundStart, ctx.bot.playerId)}`,
     });
     if (typeof res?.thought === 'string') ctx.bridge.recordBotThought(ctx.roomCode, ctx.bot.playerId, '刺杀梅林', res.thought);
     if (typeof res?.chat === 'string' && res.chat.trim()) ctx.bridge.executeBotChat(ctx.roomCode, ctx.bot.playerId, res.chat.trim());
@@ -215,7 +216,9 @@ export class AvalonBotDriver implements GameBotDriver {
 
     const phaseKey = `${g.roundId}:${g.currentQuestNumber}:${g.rejectedCount}:${g.phase}`;
     const roundStart = ctx.bridge.getRoundStartedAt(ctx.roomCode);
-    const ownHint = this.gate.formatOwnSpokenHint(ctx.roomCode, phaseKey, ctx.bot.playerId);
+    const ownHint =
+      formatOwnRoundHistory(snap!, ctx.bot.playerId, roundStart) ||
+      this.gate.formatOwnSpokenHint(ctx.roomCode, phaseKey, ctx.bot.playerId);
     const res = await ctx.llm.completeJson({
       difficulty: ctx.bot.difficulty,
       systemPrompt: buildReactiveSystemPrompt(
@@ -224,7 +227,7 @@ export class AvalonBotDriver implements GameBotDriver {
         g.phase === 'TEAM_VOTE' ? '在表决期同意或反对 approve:true|false' : '无额外选项',
         ',"approve":null或true或false',
       ),
-      userPrompt: `阶段：${g.phase}（第${g.currentQuestNumber}轮），我的身份：${g.myRole}（${g.myAlignment}），场上玩家：${shuffleCopy(g.players).map((p) => p.nickname).join('、')}。刚刚「${message.nickname}」说：“${message.content}”。\n近期公屏：\n${formatRecentChat(snap!, 10, roundStart)}${ownHint}`,
+      userPrompt: `阶段：${g.phase}（第${g.currentQuestNumber}轮），我的身份：${g.myRole}（${g.myAlignment}），场上玩家：${shuffleCopy(g.players).map((p) => p.nickname).join('、')}。刚刚「${message.nickname}」说：“${message.content}”。\n近期公屏：\n${formatRecentChat(snap!, 10, roundStart, ctx.bot.playerId)}${ownHint}`,
     });
     const parsed = parseReactiveDecision(res);
     const afterSnap = ctx.bridge.getPrivateSnapshot(ctx.roomCode, ctx.bot.playerId);

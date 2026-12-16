@@ -18,6 +18,7 @@ import type { WsStatus } from '../net/platform-client';
 import { GuideSheetHost } from './GameGuideEntry';
 import { AvalonArt, BubbleBattleArt, ClassicWerewolfArt, DrawArt, MegaMinesweeperArt, SpyArt, WerewolfArt } from './GameArt';
 import { AudioSettingsButton } from './AudioSettings';
+import { AutoMarquee } from './AutoMarquee';
 import { Brand, WebrtcMonitorLink, WsStatusBadge } from './PlatformHeader';
 import { useToast } from './Toast';
 
@@ -191,7 +192,7 @@ function GameTile({
       </div>
       <div className="flex min-w-0 flex-1 flex-col gap-2.5 p-3 md:p-4">
         <div className="flex min-w-0 items-center gap-2">
-          <h2 className="truncate text-[17px] font-bold tracking-wide text-ivory-50 md:text-[19px]">{game.name}</h2>
+          <AutoMarquee as="h2" className="text-[17px] font-bold tracking-wide text-ivory-50 md:text-[19px]">{game.name}</AutoMarquee>
           <span
             className="hidden shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-semibold ring-1 sm:flex"
             style={{ color: style.accent, ['--tw-ring-color' as string]: `${style.accent}66` }}
@@ -262,7 +263,7 @@ function PluginStrip({ planned }: { planned: readonly GamePluginMetadata[] }) {
           <Dialog.Trigger asChild key={g.id}>
             <button type="button" className="flex h-8 max-w-full items-center gap-1.5 rounded-full bg-base-800 px-3 text-[12px] text-ivory-200/60 ring-1 ring-ivory-200/8 transition hover:text-ivory-50">
               {icon(g)}
-              <span className="truncate">{g.name}</span>
+              <AutoMarquee>{g.name}</AutoMarquee>
             </button>
           </Dialog.Trigger>
         ))}

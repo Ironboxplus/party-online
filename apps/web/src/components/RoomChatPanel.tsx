@@ -11,6 +11,7 @@ import type { ServerMuteCopy } from '../lib/media-policy-text';
 import { tintOf } from '../lib/player-colors';
 import { cn } from '../lib/utils';
 import { ROOM_CHAT_MAX_LENGTH } from '../net/platform-client';
+import { AutoMarquee } from './AutoMarquee';
 
 /**
  * 未读计数：以「最后看过的那条消息 id」为界，只统计其后别人发的消息。
@@ -229,9 +230,9 @@ function ChatLine({ message: m, mine }: { message: RoomChatMessage; mine: boolea
     <li className={cn('flex min-w-0 flex-col gap-0.5', mine && 'items-end')}>
       <span className="flex min-w-0 max-w-full items-center gap-1.5 text-[11px] text-ivory-200/55">
         <span className="size-1.5 shrink-0 rounded-full" style={{ background: tint.color }} />
-        <span className="min-w-0 truncate font-semibold" style={{ color: tint.color }}>
+        <AutoMarquee className="min-w-0 font-semibold" style={{ color: tint.color }}>
           {m.nickname}
-        </span>
+        </AutoMarquee>
         {mine && <span className="shrink-0">（你）</span>}
         <span className="tabular shrink-0 font-mono">{timeOf(m.sentAt)}</span>
       </span>
