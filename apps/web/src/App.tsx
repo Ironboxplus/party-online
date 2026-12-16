@@ -8,6 +8,7 @@ import * as Dialog from '@radix-ui/react-dialog';
 import * as Tooltip from '@radix-ui/react-tooltip';
 import { Loader2, MonitorSmartphone } from 'lucide-react';
 import { Suspense, lazy, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { BotCompanionControl } from './components/BotCompanionControl';
 import { GuideIntroStrip, GuideSheetHost } from './components/GameGuideEntry';
 import { LobbyView } from './components/LobbyView';
 import { PlatformHeader } from './components/PlatformHeader';
@@ -177,6 +178,18 @@ function RoomShell({ socket, session, route, navigate }: { socket: PlatformSocke
 
   const footerDock = (
     <div className="flex shrink-0 items-center gap-2">
+      <BotCompanionControl
+        room={room}
+        isHost={room.hostPlayerId === selfId}
+        phase={game.phase}
+        minPlayers={meta?.minPlayers ?? 2}
+        maxPlayers={meta?.maxPlayers ?? 12}
+        busy={inFlightCommandId !== null}
+        onInvite={(d) => void socket.inviteBot(d)}
+        onFill={(d) => void socket.fillBots(d)}
+        onRemove={(pid) => void socket.removeBot(pid)}
+        onClear={() => void socket.clearBots()}
+      />
       <RoomChatPanel
         messages={chatMessages}
         selfId={selfId}

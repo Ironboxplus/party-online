@@ -195,6 +195,8 @@ export function createEdgeTtsRuntime(deps?: {
 
   const stop = () => {
     failAllPending();
+    pcmCache.clear();
+    while (clearCacheWaiters.length > 0) clearCacheWaiters.shift()?.();
     if (worker) {
       try {
         worker.terminate();
@@ -207,30 +209,16 @@ export function createEdgeTtsRuntime(deps?: {
   };
 
   const clearCache = async () => {
-    pcmCache.clear();
-    if (worker) {
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, 1500);
-        clearCacheWaiters.push(() => {
-          clearTimeout(timer);
-          resolve();
-        });
-        const msg: WorkerInMessage = { type: 'clear_cache' };
-        try {
-          worker?.postMessage(msg);
-        } catch {
-          clearTimeout(timer);
-          resolve();
-        }
-      });
-    } else if (typeof caches !== 'undefined') {
+    // 先终止可能仍在下载/推理中的 Worker，再由主线程直接清空 Cache API，确保清理即时生效
+    stop();
+    if (typeof caches !== 'undefined') {
       try {
         await caches.delete('tongyou-edge-tts-v1');
       } catch {
         /* 忽略 */
       }
-      emit({ status: 'idle', progress: 0, stageZh: '本地模型缓存已清理', backend: null, cached: false, errorZh: null });
     }
+    emit({ status: 'idle', progress: 0, stageZh: '本地模型缓存已清理', backend: null, cached: false, errorZh: null });
   };
 
   const synthesize = async (text: string, persona: VoicePersona, timeoutMs = 4500): Promise<EdgeTtsAudioResult | null> => {

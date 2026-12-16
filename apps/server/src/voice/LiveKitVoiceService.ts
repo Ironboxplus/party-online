@@ -208,13 +208,13 @@ export function loadVoiceConfigFromEnv(
     apiKey: env.LIVEKIT_API_KEY?.trim() || undefined,
     apiSecret: env.LIVEKIT_API_SECRET?.trim() || undefined,
     tokenTtlSeconds:
-      tokenTtlRaw && Number.isFinite(tokenTtlRaw) ? tokenTtlRaw : 600,
+      tokenTtlRaw && Number.isFinite(tokenTtlRaw) ? tokenTtlRaw : 3600,
     stunUrls: splitCsvEnv(env.STUN_URLS),
     turnUrls: splitCsvEnv(env.TURN_URLS),
     turnSecret: env.TURN_SECRET?.trim() || undefined,
     turnSecretFile: env.TURN_SECRET_FILE?.trim() || undefined,
     turnTtlSeconds:
-      turnTtlRaw && Number.isFinite(turnTtlRaw) ? turnTtlRaw : 600,
+      turnTtlRaw && Number.isFinite(turnTtlRaw) ? turnTtlRaw : 3600,
   };
 }
 
@@ -856,63 +856,70 @@ export class LiveKitVoiceService {
     canPublish: boolean,
     canPublishSources: TrackSource[],
   ): Promise<VoicePolicyParticipantResult> {
-    try {
-      const updatedParticipant = await withTimeout(
-        this.roomService!.updateParticipant(roomName, participantId, {
-          permission: {
-            canPublish,
-            canPublishSources,
-            canSubscribe: policy.canSubscribe,
-            canPublishData: false,
-          },
-        }),
-        SFU_QUERY_TIMEOUT_MS,
-      );
+    let lastErr: unknown = null;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        const updatedParticipant = await withTimeout(
+          this.roomService!.updateParticipant(roomName, participantId, {
+            permission: {
+              canPublish,
+              canPublishSources,
+              canSubscribe: policy.canSubscribe,
+              canPublishData: false,
+            },
+          }),
+          SFU_QUERY_TIMEOUT_MS,
+        );
 
-      // 若当前策略禁用了某类媒体源，同步服务端强制静音其已发布的活动轨道，防客户端滞后漏音
-      const mutedTrackSids: string[] = [];
-      const tracks = updatedParticipant?.tracks ?? [];
-      for (const track of tracks) {
-        if (
-          track.sid &&
-          !track.muted &&
-          isTrackDisallowedByPolicy(track, policy)
-        ) {
-          try {
-            await withTimeout(
-              this.roomService!.mutePublishedTrack(
-                roomName,
-                participantId,
-                track.sid,
-                true,
-              ),
-              SFU_QUERY_TIMEOUT_MS,
-            );
-            mutedTrackSids.push(track.sid);
-          } catch {
-            // 轨道不存在、超时或已卸载时静默忽略，绝不拖垮游戏控制面
+        // 若当前策略禁用了某类媒体源，同步服务端强制静音其已发布的活动轨道，防客户端滞后漏音
+        const mutedTrackSids: string[] = [];
+        const tracks = updatedParticipant?.tracks ?? [];
+        for (const track of tracks) {
+          if (
+            track.sid &&
+            !track.muted &&
+            isTrackDisallowedByPolicy(track, policy)
+          ) {
+            try {
+              await withTimeout(
+                this.roomService!.mutePublishedTrack(
+                  roomName,
+                  participantId,
+                  track.sid,
+                  true,
+                ),
+                SFU_QUERY_TIMEOUT_MS,
+              );
+              mutedTrackSids.push(track.sid);
+            } catch {
+              // 轨道不存在、超时或已卸载时静默忽略，绝不拖垮游戏控制面
+            }
           }
         }
-      }
 
-      return {
-        participantId,
-        status: 'updated',
-        mutedTrackSids,
-      };
-    } catch (err) {
-      if (isNotFoundLiveKitError(err)) {
         return {
           participantId,
-          status: 'not_in_room',
-          detail: err instanceof Error ? err.message : String(err),
+          status: 'updated',
+          mutedTrackSids,
         };
+      } catch (err) {
+        if (isNotFoundLiveKitError(err)) {
+          return {
+            participantId,
+            status: 'not_in_room',
+            detail: err instanceof Error ? err.message : String(err),
+          };
+        }
+        lastErr = err;
+        if (attempt === 0) {
+          await new Promise((r) => setTimeout(r, 600));
+        }
       }
-      return {
-        participantId,
-        status: 'error',
-        detail: err instanceof Error ? err.message : String(err),
-      };
     }
+    return {
+      participantId,
+      status: 'error',
+      detail: lastErr instanceof Error ? lastErr.message : String(lastErr),
+    };
   }
 }

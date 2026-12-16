@@ -26,6 +26,7 @@ import {
   type WebrtcDashboardOverview,
   type WebrtcDashboardRoom,
 } from '@online/shared';
+import { createDefaultBotManager, type BotManager } from './bots/index.js';
 import type { ServerTimingConfig } from './config.js';
 import type { GamePlugin } from './platform/GamePlugin.js';
 import { GamePluginRegistry } from './platform/GamePluginRegistry.js';
@@ -81,6 +82,7 @@ export interface AppServerOptions {
   readonly megaMinesweeperOptions?: MegaMinesweeperSessionOptions;
   readonly voiceConfig?: LiveKitVoiceConfig;
   readonly voiceService?: LiveKitVoiceService;
+  readonly botManager?: BotManager;
   /** WS 协议级 ping/pong 心跳间隔（ms）；传 0 关闭心跳。默认 15000ms。 */
   readonly heartbeatIntervalMs?: number;
   /** 单条 WS 消息字节上限，默认 64 KiB（防超大帧 DoS）。 */
@@ -167,10 +169,13 @@ export function createAppServer(
     options.voiceService ??
     new LiveKitVoiceService(options.voiceConfig ?? loadVoiceConfigFromEnv());
 
+  const botManager = options.botManager ?? createDefaultBotManager();
+
   const roomManager = new PlatformRoomManager({
     pluginRegistry,
     timing: options.timing,
     voiceService,
+    botManager,
     maxRooms: options.maxRooms,
   });
 
@@ -299,7 +304,7 @@ export function createAppServer(
       }
 
       let enforced = false;
-      if (event.event === 'participant_joined') {
+      if (event.event === 'participant_joined' || event.event === 'track_published') {
         const roomName = event.room?.name ?? '';
         const participantId = event.participant?.identity ?? '';
         const roomCode = parseRoomCodeFromLiveKitRoomName(roomName);

@@ -63,7 +63,9 @@ function audioSink(): HTMLElement {
   if (!el) {
     el = document.createElement('div');
     el.id = 'voice-audio-sink';
-    el.hidden = true;
+    el.setAttribute('aria-hidden', 'true');
+    // 视觉隐藏而非 display:none，避免 iOS Safari / WKWebView 拦截隐藏 <audio> 播放
+    el.style.cssText = 'position:fixed;width:0;height:0;opacity:0;pointer-events:none;overflow:hidden;';
     document.body.appendChild(el);
   }
   return el;
@@ -96,6 +98,7 @@ export function createLiveKitSession(events: LiveKitSessionEvents): LiveKitSessi
     const key = track.sid ?? `unsid-${++unsubscribedSeq}`;
     if (attached.has(key)) return;
     const el = track.attach();
+    if ('playsInline' in el) (el as HTMLVideoElement).playsInline = true;
     audioSink().appendChild(el);
     attached.set(key, { track, elements: [el], identity: participant.identity });
     events.remoteAudioCountChanged(attached.size);
@@ -119,12 +122,18 @@ export function createLiveKitSession(events: LiveKitSessionEvents): LiveKitSessi
   });
   room.on(RoomEvent.LocalTrackPublished, events.localPublicationChanged);
   room.on(RoomEvent.LocalTrackUnpublished, events.localPublicationChanged);
-  room.on(RoomEvent.TrackMuted, events.localPublicationChanged);
-  room.on(RoomEvent.TrackUnmuted, events.localPublicationChanged);
+  room.on(RoomEvent.TrackMuted, (_pub, participant) => {
+    if (participant === room.localParticipant) events.localPublicationChanged();
+  });
+  room.on(RoomEvent.TrackUnmuted, (_pub, participant) => {
+    if (participant === room.localParticipant) events.localPublicationChanged();
+  });
   room.on(RoomEvent.AudioPlaybackStatusChanged, () => events.audioPlaybackChanged(!room.canPlaybackAudio));
   room.on(RoomEvent.Reconnecting, events.reconnecting);
   room.on(RoomEvent.Reconnected, events.reconnected);
   room.on(RoomEvent.Disconnected, () => {
+    for (const { track, elements } of attached.values()) detach(track, elements);
+    attached.clear();
     if (!closed) events.disconnected();
   });
 
@@ -135,7 +144,25 @@ export function createLiveKitSession(events: LiveKitSessionEvents): LiveKitSessi
     isConnected: () => room.state === ConnectionState.Connected,
     isMicrophoneEnabled: () => room.localParticipant.isMicrophoneEnabled,
     async setMicrophoneEnabled(enabled) {
-      await room.localParticipant.setMicrophoneEnabled(enabled);
+      if (!enabled) {
+        await room.localParticipant.setMicrophoneEnabled(false);
+        return;
+      }
+      try {
+        await room.localParticipant.setMicrophoneEnabled(true);
+      } catch (err) {
+        const name = (err as { name?: string })?.name ?? '';
+        // 蓝牙 HFP / 老旧设备不支持 48kHz 时自动降级宽松采集约束重试一次
+        if (name === 'OverconstrainedError' || name === 'ConstraintNotSatisfiedError') {
+          await room.localParticipant.setMicrophoneEnabled(true, {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          });
+          return;
+        }
+        throw err;
+      }
     },
     isLocalAudioPublished() {
       const pub = publication();
@@ -149,7 +176,7 @@ export function createLiveKitSession(events: LiveKitSessionEvents): LiveKitSessi
     },
     async collectStatsReports() {
       const pending = [...attached.entries()].map(async ([trackKey, { track, identity }]): Promise<TrackStatsReport | null> => {
-        const report = await track.getRTCStatsReport();
+        const report = await track.getRTCStatsReport().catch(() => undefined);
         return report ? { trackKey, direction: 'inbound', report, participantIdentity: identity } : null;
       });
       const local = publication()?.track;
@@ -160,7 +187,8 @@ export function createLiveKitSession(events: LiveKitSessionEvents): LiveKitSessi
             .getRTCStatsReport()
             .then((report): TrackStatsReport | null =>
               report ? { trackKey: local.sid ?? 'local-mic', direction: 'outbound', report, participantIdentity: identity } : null,
-            ),
+            )
+            .catch(() => null),
         );
       }
       const reports = await Promise.all(pending);

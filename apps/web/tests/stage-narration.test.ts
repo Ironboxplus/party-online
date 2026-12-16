@@ -241,6 +241,7 @@ describe('大屏扫雷', () => {
         cue: 'mine_explode',
         impact: { tone: 'red', shake: true },
         speak: '踩到地雷，眩晕5秒',
+        clips: ['ms_mine_exploded'],
         dynamic: true,
         persona: 'party',
         interrupt: true,

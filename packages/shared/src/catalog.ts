@@ -134,6 +134,15 @@ export function findGameCatalogEntry(gameId: string): GameCatalogEntry | undefin
  * 房间内对外公开的成员视图（与具体游戏无关）。
  * 严禁包含 recoveryToken 或任何游戏秘密身份。
  */
+export interface BotThoughtEntryView {
+  readonly id: string;
+  readonly playerId: string;
+  readonly nickname: string;
+  readonly phase: string;
+  readonly thought: string;
+  readonly at: number;
+}
+
 export interface PublicMemberView {
   readonly playerId: string;
   readonly nickname: string;
@@ -143,6 +152,9 @@ export interface PublicMemberView {
   readonly joinedAt: number;
   readonly voiceMutedByUser: boolean;
   readonly colorIndex: number;
+  readonly isBot?: boolean;
+  readonly botDifficulty?: 'rookie' | 'normal' | 'master';
+  readonly botPersonaLabel?: string;
 }
 
 /**
@@ -155,6 +167,7 @@ export interface PublicRoomMeta {
   readonly members: PublicMemberView[];
   readonly voicePolicy: MediaPolicy;
   readonly chatMessages?: RoomChatMessageView[];
+  readonly botThoughts?: BotThoughtEntryView[];
 }
 
 export type {

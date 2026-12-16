@@ -179,8 +179,8 @@ export const KOKORO_ZH_VOCAB: Readonly<Record<string, number>> = {
   ᵻ: 177,
 };
 
-/** 声母 / 韵母 -> Kokoro-v1.1-zh 音素符（来自 misaki/zh_frontend.py）。 */
-const ZH_MAP: Readonly<Record<string, string>> = {
+/** 声母 -> Kokoro-v1.1-zh 音素符。 */
+const INITIAL_MAP: Readonly<Record<string, string>> = {
   b: 'ㄅ',
   p: 'ㄆ',
   m: 'ㄇ',
@@ -202,6 +202,10 @@ const ZH_MAP: Readonly<Record<string, string>> = {
   z: 'ㄗ',
   c: 'ㄘ',
   s: 'ㄙ',
+};
+
+/** 韵母 -> Kokoro-v1.1-zh 音素符（独立成表，杜绝嗯/噷等鼻音叹词误查声母表）。 */
+const FINAL_MAP: Readonly<Record<string, string>> = {
   a: 'ㄚ',
   o: 'ㄛ',
   e: 'ㄜ',
@@ -303,6 +307,8 @@ function intToZh(n: number, nested = false): string {
 export function normalizeZhForKokoro(raw: string): string {
   let text = raw.trim();
   if (!text) return '';
+  // 负数前缀
+  text = text.replace(/-(\d)/g, '负$1');
   // 小数（例如 1.5 票、2.5 票）
   text = text.replace(/(\d+)\.(\d+)/g, (_m, a: string, b: string) => {
     const frac = b
@@ -311,8 +317,15 @@ export function normalizeZhForKokoro(raw: string): string {
       .join('');
     return `${intToZh(Number(a))}点${frac}`;
   });
-  // 整数
-  text = text.replace(/\d+/g, (m) => intToZh(Number(m)));
+  // 前导零编号（如 007 -> 零零七）与普通整数
+  text = text.replace(/\d+/g, (m) =>
+    m.length > 1 && m.startsWith('0')
+      ? m
+          .split('')
+          .map((d) => CN_DIGITS[Number(d)] ?? d)
+          .join('')
+      : intToZh(Number(m)),
+  );
   // 短拉丁昵称字母转中文近音（防止丢失玩家名字）
   text = text.replace(/[A-Za-z]/g, (ch) => LETTER_ZH[ch.toUpperCase()] ?? '');
   // 标点映射（对齐 misaki/zh.py）
@@ -342,9 +355,13 @@ function normalizeFinal(initial: string, rawFinal: string): string {
     else if (f === 'uan') f = 'van';
     else if (f === 'un') f = 'vn';
   }
+  // 鼻音叹词规范化（嗯/噷/呣/欸）
+  if (f === 'ng' || f === 'g' || f === 'n' || f === 'm') return 'en';
+  if (f === 'ê') return 'e';
   // 零声母 y/w 还原
   if (initial === 'y') {
     if (f === 'a') f = 'ia';
+    else if (f === 'o') f = 'o';
     else if (f === 'e') f = 'ie';
     else if (f === 'ao') f = 'iao';
     else if (f === 'ou') f = 'iou';
@@ -407,10 +424,10 @@ export function textToKokoroPhonemes(text: string): string {
     const mappedFinal = normalizeFinal(rawInitial, fullFinal);
     const out: string[] = [];
     if (VALID_INITIALS.has(rawInitial)) {
-      const sym = ZH_MAP[rawInitial];
+      const sym = INITIAL_MAP[rawInitial];
       if (sym) out.push(sym);
     }
-    const fSym = ZH_MAP[mappedFinal];
+    const fSym = FINAL_MAP[mappedFinal];
     if (fSym) {
       out.push(fSym, tone);
     }

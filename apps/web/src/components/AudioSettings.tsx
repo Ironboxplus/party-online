@@ -22,13 +22,13 @@ export function AudioSettingsButton() {
   const preview = () => {
     audio.unlock();
     audio.playCue('ui_confirm');
-    audio.speakNarrator('法官语音试听：天黑请闭眼', { interrupt: true, tone: 'night', clips: ['preview'] });
+    audio.speakNarrator('法官语音试听：天黑请闭眼', { interrupt: true, force: true, tone: 'night', clips: ['preview'] });
   };
 
   const previewDynamic = () => {
     audio.unlock();
     audio.playCue('ui_confirm');
-    audio.speakNarrator('天亮了，昨夜是平安夜，请队长阿飞发言', { interrupt: true, tone: 'dawn', dynamic: true, clips: ['cw_dawn_peace'] });
+    audio.speakNarrator('天亮了，昨夜是平安夜，请队长阿飞发言', { interrupt: true, force: true, tone: 'dawn', dynamic: true, clips: ['cw_dawn_peace'] });
   };
 
   const clearEdgeCache = () => {
@@ -182,7 +182,15 @@ export function AudioSettingsButton() {
               <div role="alert" data-testid="audio-edge-error" className="flex items-center gap-2 rounded-xl bg-bad/10 py-1.5 pl-3 pr-1.5 ring-1 ring-bad/30">
                 <TriangleAlert className="size-3.5 shrink-0 text-bad" />
                 <span className="min-w-0 flex-1 text-[11px] leading-snug text-ivory-100/85">{edge.errorZh ?? '本地语音加载失败'}</span>
-                <SecondaryButton testId="audio-edge-retry-btn" tone="danger" icon={<RotateCcw className="size-3.5" />} onClick={() => getEdgeTtsRuntime().start()}>
+                <SecondaryButton
+                  testId="audio-edge-retry-btn"
+                  tone="danger"
+                  icon={<RotateCcw className="size-3.5" />}
+                  onClick={() => {
+                    if (prefs.voiceEnabled && prefs.edgeTtsEnabled) getEdgeTtsRuntime().start();
+                    else audio.setPrefs({ voiceEnabled: true, edgeTtsEnabled: true });
+                  }}
+                >
                   重试
                 </SecondaryButton>
               </div>

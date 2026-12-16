@@ -101,6 +101,26 @@ export const nightActionPayloadSchema = z.discriminatedUnion('actionType', [
 
 export type NightActionPayload = z.infer<typeof nightActionPayloadSchema>;
 
+export const botDifficultySchema = z.enum(['rookie', 'normal', 'master']);
+export type BotDifficulty = z.infer<typeof botDifficultySchema>;
+
+export const BOT_DIFFICULTY_LABELS: Record<BotDifficulty, string> = {
+  rookie: '迷糊萌新',
+  normal: '常规玩伴',
+  master: '高配高手',
+};
+
+export const botThoughtEntrySchema = z.object({
+  id: z.string().min(1),
+  playerId: playerIdSchema,
+  nickname: z.string().min(1),
+  phase: z.string().min(1),
+  thought: z.string().min(1).max(240),
+  at: z.number(),
+});
+
+export type BotThoughtEntry = z.infer<typeof botThoughtEntrySchema>;
+
 // ============================================================
 // Client -> Server WebSocket Messages
 // ============================================================
@@ -146,6 +166,27 @@ export const clientEventSchema = z.discriminatedUnion('event', [
       .string()
       .transform((value) => normalizeUserText(value))
       .pipe(z.string().min(1).max(240)),
+  }),
+  /** 房主在大厅邀请智能陪玩玩家（单邀 / 一键补齐 / 请出 / 清空）。 */
+  z.object({
+    event: z.literal('invite_bot'),
+    commandId: commandIdSchema,
+    difficulty: botDifficultySchema.default('normal'),
+  }),
+  z.object({
+    event: z.literal('fill_bots'),
+    commandId: commandIdSchema,
+    difficulty: botDifficultySchema.default('normal'),
+    targetCount: z.number().int().min(2).max(12).optional(),
+  }),
+  z.object({
+    event: z.literal('remove_bot'),
+    commandId: commandIdSchema,
+    playerId: playerIdSchema,
+  }),
+  z.object({
+    event: z.literal('clear_bots'),
+    commandId: commandIdSchema,
   }),
   /**
    * 平台通用游戏插件命令通道：任意新游戏插件均可直接复用此通道，无需修改平台核心协议。
@@ -223,6 +264,9 @@ export const publicMemberViewSchema = z.object({
   joinedAt: z.number(),
   voiceMutedByUser: z.boolean(),
   colorIndex: z.number().int().min(0),
+  isBot: z.boolean().optional(),
+  botDifficulty: botDifficultySchema.optional(),
+  botPersonaLabel: z.string().optional(),
 });
 
 export const roomChatMessageSchema = z.object({
@@ -243,6 +287,8 @@ export const publicRoomMetaSchema = z.object({
   members: z.array(publicMemberViewSchema),
   voicePolicy: mediaPolicySchema,
   chatMessages: z.array(roomChatMessageSchema).default([]),
+  /** 仅在终局阶段（GAME_OVER / RESOLUTION / RESULT）向全员公开，局内严格为空数组。 */
+  botThoughts: z.array(botThoughtEntrySchema).default([]),
 });
 
 export const publicSeatViewSchema = z.object({

@@ -195,9 +195,11 @@ function SubtitleLine({ line, latest, onDone }: { line: NarrationLine; latest: b
   const done = useRef(onDone);
   done.current = onDone;
   useEffect(() => {
-    const t = setTimeout(() => done.current(line.id), SUBTITLE_MS);
+    // 按字数自适应停留时长（2.8s ~ 6.5s），避免长句语音未播完字幕先消失
+    const stayMs = Math.min(6500, Math.max(SUBTITLE_MS, 1800 + line.text.length * 180));
+    const t = setTimeout(() => done.current(line.id), stayMs);
     return () => clearTimeout(t);
-  }, [line.id]);
+  }, [line.id, line.text.length]);
   return (
     <div className={cn('fx-subtitle', `fx-subtitle--${line.tone}`, !latest && 'fx-subtitle--old')}>
       <span className="fx-subtitle__badge">法官</span>

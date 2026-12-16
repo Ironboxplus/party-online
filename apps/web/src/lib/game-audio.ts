@@ -166,6 +166,7 @@ export type SynthBuild = (kit: SynthKit, t: number) => void;
 
 interface AudioGraph {
   readonly ctx: AudioContext;
+  readonly comp: DynamicsCompressorNode;
   readonly master: GainNode;
   readonly space: GainNode;
   readonly noise: AudioBuffer;
@@ -209,7 +210,7 @@ function buildGraph(make: () => AudioContext, volume: number): AudioGraph {
   const data = noise.getChannelData(0);
   for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
 
-  return { ctx, master, space, noise };
+  return { ctx, comp, master, space, noise };
 }
 
 const BELL_PARTIALS: readonly (readonly [ratio: number, gain: number, decay: number])[] = [
@@ -777,6 +778,8 @@ export interface NarrationLine {
 export interface SpeakOptions {
   /** 打断正在播的旧台词并清空队列（天黑 / 天亮 / 投票 / 结算等重要阶段）。 */
   readonly interrupt?: boolean;
+  /** 跳过 1.5 秒同句去重（用于用户主动点击「试听」按钮）。 */
+  readonly force?: boolean;
   readonly tone?: NarrationTone;
   /** 第一层预烘焙 AI 语音片段 ID 列表（可顺序拼接，例如「上一个角色闭眼 + 下一个角色睁眼」）。 */
   readonly clips?: readonly VoiceClipId[];
@@ -893,10 +896,8 @@ function browserSpeechDriver(): SpeechDriver | null {
     cancel() {
       clearDeferred();
       activeUtterance = null;
-      if (synth.speaking || synth.pending) {
-        justCanceledAt = Date.now();
-        synth.cancel();
-      }
+      justCanceledAt = Date.now();
+      synth.cancel();
     },
     prime() {
       if (synth.speaking || synth.pending) return;
@@ -905,6 +906,47 @@ function browserSpeechDriver(): SpeechDriver | null {
       synth.speak(u);
     },
   };
+}
+
+const COMMON_PRELOAD_SFX: readonly CueId[] = ['ui_tap', 'ui_confirm', 'chat_pop', 'countdown_tick'];
+
+/** 清洗端侧推理输出的 PCM 波形：拦截 NaN/静音、裁剪首尾静音、峰值限幅 <= 0.92 并做 8ms 淡入淡出防爆音。 */
+function sanitizeEdgePcm(raw: Float32Array, sampleRate: number): Float32Array | null {
+  if (raw.length === 0) return null;
+  let peak = 0;
+  let sumSq = 0;
+  for (let i = 0; i < raw.length; i += 1) {
+    const v = raw[i]!;
+    if (!Number.isFinite(v)) return null;
+    const a = Math.abs(v);
+    if (a > peak) peak = a;
+    sumSq += v * v;
+  }
+  const rms = Math.sqrt(sumSq / raw.length);
+  if (peak < 1e-4 || rms < 1e-4) return null;
+
+  const thresh = Math.max(0.004, peak * 0.015);
+  let start = 0;
+  while (start < raw.length && Math.abs(raw[start]!) < thresh) start += 1;
+  let end = raw.length - 1;
+  while (end > start && Math.abs(raw[end]!) < thresh) end -= 1;
+  const pad = Math.floor(sampleRate * 0.025);
+  start = Math.max(0, start - pad);
+  end = Math.min(raw.length, end + pad + 1);
+  if (end - start < 64) return null;
+
+  const out = new Float32Array(end - start);
+  const scale = peak > 0.92 ? 0.92 / peak : 1;
+  for (let i = 0; i < out.length; i += 1) {
+    out[i] = raw[start + i]! * scale;
+  }
+  const fade = Math.min(Math.floor(sampleRate * 0.008), Math.floor(out.length / 4));
+  for (let i = 0; i < fade; i += 1) {
+    const g = i / Math.max(1, fade);
+    out[i] = out[i]! * g;
+    out[out.length - 1 - i] = out[out.length - 1 - i]! * g;
+  }
+  return out;
 }
 
 function browserFetchAudioBuffer(url: string, ctx: AudioContext): Promise<AudioBuffer | null> {
@@ -954,7 +996,10 @@ export function createGameAudio(deps: GameAudioDeps = {}): GameAudio {
   const bufferInFlight = new Map<string, Promise<AudioBuffer | null>>();
   const failedUrls = new Map<string, number>();
   let activeVoiceCancel: (() => void) | null = null;
-  let pendingPreloadGame: PlayableGameId | null = null;
+  let currentGameId: PlayableGameId | null = null;
+  let commonPreloaded = false;
+  let ducked = false;
+  let resumeInFlight: Promise<void> | null = null;
 
   // 语音状态
   let voice: VoiceLike | null = null;
@@ -1092,34 +1137,116 @@ export function createGameAudio(deps: GameAudioDeps = {}): GameAudio {
     });
   };
 
-  const playVoiceClips = async (clips: readonly VoiceClipId[], token: number): Promise<boolean> => {
-    if (!graph || !voiceGain || !fetchBuffer || graph.ctx.state !== 'running') return false;
-    let playedAny = false;
-    for (const clipId of clips) {
-      if (token !== speakToken) return playedAny;
-      const buf = await loadAudioBuffer(voiceClipUrl(clipId));
-      if (token !== speakToken) return playedAny;
-      if (!buf) continue;
-      const ok = await playBufferOnce(buf, token, voiceGain);
-      if (ok) playedAny = true;
+  const setDucking = (on: boolean) => {
+    if (ducked === on || !graph) return;
+    ducked = on;
+    try {
+      const target = prefs.volume * MASTER_SCALE * (on ? 0.52 : 1);
+      graph.master.gain.setTargetAtTime(target, graph.ctx.currentTime, on ? 0.04 : 0.18);
+    } catch {
+      /* 忽略 */
     }
-    return playedAny;
   };
 
-  const EDGE_SYNTH_TIMEOUT_MS = 4500;
+  const ensureGraph = (): boolean => {
+    if (!audioFactory || audioBroken) return false;
+    if (graph) return true;
+    try {
+      graph = buildGraph(audioFactory, prefs.volume);
+      kit = makeKit(graph);
+      voiceGain = graph.ctx.createGain();
+      voiceGain.gain.value = prefs.volume;
+      // 语音与音效共用输出压缩器，杜绝叠加超过 0 dBFS 破音
+      voiceGain.connect(graph.comp);
+      return true;
+    } catch {
+      audioBroken = true;
+      graph = null;
+      kit = null;
+      voiceGain = null;
+      return false;
+    }
+  };
 
-  const playEdgeTtsDynamic = async (text: string, persona: VoicePersona, token: number, armWatchdog: (extraMs: number) => void): Promise<boolean> => {
-    if (!edgeTts || !prefs.edgeTtsEnabled || !graph || !voiceGain || graph.ctx.state !== 'running') return false;
+  const triggerResume = (): Promise<void> | null => {
+    if (!graph || graph.ctx.state === 'running' || graph.ctx.state === 'closed') return null;
+    if (!resumeInFlight) {
+      resumeInFlight = graph.ctx
+        .resume()
+        .catch(() => undefined)
+        .finally(() => {
+          resumeInFlight = null;
+        });
+    }
+    return resumeInFlight;
+  };
+
+  const ensureAudioRunning = async (): Promise<boolean> => {
+    if (!ensureGraph() || !graph) return false;
+    if (graph.ctx.state === 'running') return true;
+    if (graph.ctx.state === 'closed') return false;
+    const p = triggerResume();
+    if (p) {
+      await Promise.race([p, new Promise<void>((resolve) => setTimeout(resolve, 350))]);
+    }
+    return (graph.ctx.state as string) === 'running';
+  };
+
+  const playVoiceClips = async (
+    clips: readonly VoiceClipId[],
+    token: number,
+    armWatchdog: (budgetMs: number) => void,
+  ): Promise<boolean> => {
+    if (!fetchBuffer || !(await ensureAudioRunning()) || !graph || !voiceGain) return false;
+    // 并发预拉取整批拼接片段，消除两句之间的弱网卡顿
+    const loads = clips.map((clipId) => loadAudioBuffer(voiceClipUrl(clipId)));
+    let playedAny = false;
+    setDucking(true);
+    try {
+      for (const load of loads) {
+        if (token !== speakToken) return playedAny;
+        const buf = await load;
+        if (token !== speakToken) return playedAny;
+        if (!buf) continue;
+        if (typeof buf.duration === 'number' && Number.isFinite(buf.duration) && buf.duration > 0) {
+          armWatchdog(Math.max(3000, Math.ceil(buf.duration * 1000) + 2000));
+        }
+        const ok = await playBufferOnce(buf, token, voiceGain);
+        if (ok) playedAny = true;
+      }
+      return playedAny;
+    } finally {
+      if (token === speakToken) setDucking(false);
+    }
+  };
+
+  const EDGE_SYNTH_TIMEOUT_MS = 5500;
+
+  const playEdgeTtsDynamic = async (
+    text: string,
+    persona: VoicePersona,
+    token: number,
+    armWatchdog: (extraMs: number) => void,
+  ): Promise<boolean> => {
+    if (!edgeTts || !prefs.edgeTtsEnabled) return false;
     if (edgeTts.getSnapshot().status !== 'ready') return false;
+    if (!(await ensureAudioRunning()) || !graph || !voiceGain) return false;
     try {
       const res = await edgeTts.synthesize(text, persona, EDGE_SYNTH_TIMEOUT_MS);
       if (!res || token !== speakToken || !graph || !voiceGain) return false;
-      const buf = graph.ctx.createBuffer(1, res.pcm.length, res.sampleRate);
-      buf.getChannelData(0).set(res.pcm);
-      // 合成已返回，按音频时长重新设定看门狗，避免短句播一半被掐断
-      const audioMs = Math.ceil((res.pcm.length / Math.max(8000, res.sampleRate)) * 1000);
-      armWatchdog(Math.max(2500, audioMs + 1500));
-      return await playBufferOnce(buf, token, voiceGain);
+      const cleanPcm = sanitizeEdgePcm(res.pcm, res.sampleRate);
+      if (!cleanPcm) return false;
+      const buf = graph.ctx.createBuffer(1, cleanPcm.length, res.sampleRate);
+      buf.getChannelData(0).set(cleanPcm);
+      // 合成已返回，按真实音频时长重新设定看门狗，避免短句播一半被掐断
+      const audioMs = Math.ceil((cleanPcm.length / Math.max(8000, res.sampleRate)) * 1000);
+      armWatchdog(Math.max(2800, audioMs + 1800));
+      setDucking(true);
+      try {
+        return await playBufferOnce(buf, token, voiceGain);
+      } finally {
+        if (token === speakToken) setDucking(false);
+      }
     } catch {
       return false;
     }
@@ -1150,8 +1277,9 @@ export function createGameAudio(deps: GameAudioDeps = {}): GameAudio {
       }, budgetMs);
     };
 
-    const canTryTier1 = Boolean(next.clips && next.clips.length > 0 && fetchBuffer && graph && graph.ctx.state === 'running');
-    const canTryTier2 = Boolean(next.dynamic && prefs.edgeTtsEnabled && edgeTts && edgeTts.getSnapshot().status === 'ready' && graph && graph.ctx.state === 'running');
+    const hasAudioBackend = Boolean(audioFactory && !audioBroken);
+    const canTryTier1 = Boolean(next.clips && next.clips.length > 0 && fetchBuffer && hasAudioBackend);
+    const canTryTier2 = Boolean(next.dynamic && prefs.edgeTtsEnabled && edgeTts && edgeTts.getSnapshot().status === 'ready' && hasAudioBackend);
     // 走端侧合成时为看门狗预留合成等待时间，避免在超时回退 Tier 1 前提前掐断
     armWatchdog(narrationBudgetMs(next.text) + (canTryTier2 ? EDGE_SYNTH_TIMEOUT_MS + 1000 : 0));
 
@@ -1196,7 +1324,7 @@ export function createGameAudio(deps: GameAudioDeps = {}): GameAudio {
 
         // 3) 第一层默认主力：离线预烘焙 AI 神经语音片段（固定台词 100% 精准，动态句播通用主句 + 完整大字幕）
         if (canTryTier1 && next!.clips) {
-          const ok = await playVoiceClips(next!.clips, token);
+          const ok = await playVoiceClips(next!.clips, token, armWatchdog);
           if (ok) {
             done();
             return;
@@ -1219,15 +1347,21 @@ export function createGameAudio(deps: GameAudioDeps = {}): GameAudio {
   const applyVolume = () => {
     if (!graph) return;
     try {
-      graph.master.gain.setTargetAtTime(prefs.volume * MASTER_SCALE, graph.ctx.currentTime, 0.03);
+      const sfxGain = prefs.volume * MASTER_SCALE * (ducked ? 0.52 : 1);
+      graph.master.gain.setTargetAtTime(sfxGain, graph.ctx.currentTime, 0.03);
       voiceGain?.gain.setTargetAtTime(prefs.volume, graph.ctx.currentTime, 0.03);
     } catch {
       /* 忽略 */
     }
   };
 
-  const runPreload = (gameId: PlayableGameId) => {
+  const runPreload = (gameId: PlayableGameId | null) => {
     if (!graph || !fetchBuffer) return;
+    if (!commonPreloaded && prefs.sfxEnabled) {
+      commonPreloaded = true;
+      for (const cueId of COMMON_PRELOAD_SFX) void loadAudioBuffer(sfxCueUrl(cueId));
+    }
+    if (!gameId) return;
     const plan = GAME_PRELOAD_MAP[gameId];
     if (!plan) return;
     if (prefs.sfxEnabled) {
@@ -1238,34 +1372,23 @@ export function createGameAudio(deps: GameAudioDeps = {}): GameAudio {
     }
   };
 
+  const syncEdgeRuntime = () => {
+    if (!edgeTts) return;
+    const shouldRun = prefs.voiceEnabled && prefs.edgeTtsEnabled;
+    if (shouldRun) {
+      if (edgeTts.getSnapshot().status === 'idle') edgeTts.start();
+    } else if (edgeTts.getSnapshot().status !== 'idle') {
+      edgeTts.stop();
+    }
+  };
+
   const unlock = () => {
     const needsAudio = prefs.sfxEnabled || (prefs.voiceEnabled && (fetchBuffer !== null || (prefs.edgeTtsEnabled && edgeTts !== null)));
-    if (needsAudio && audioFactory && !audioBroken) {
-      try {
-        if (!graph) {
-          graph = buildGraph(audioFactory, prefs.volume);
-          kit = makeKit(graph);
-          voiceGain = graph.ctx.createGain();
-          voiceGain.gain.value = prefs.volume;
-          voiceGain.connect(graph.ctx.destination);
-        }
-        if (graph.ctx.state !== 'running' && graph.ctx.state !== 'closed') void graph.ctx.resume().catch(() => undefined);
-        if (pendingPreloadGame) {
-          const g = pendingPreloadGame;
-          pendingPreloadGame = null;
-          runPreload(g);
-        }
-      } catch {
-        // 创建失败（环境限制等）：不在每次手势里反复重试
-        audioBroken = true;
-        graph = null;
-        kit = null;
-        voiceGain = null;
-      }
+    if (needsAudio && ensureGraph() && graph) {
+      triggerResume();
+      runPreload(currentGameId);
     }
-    if (prefs.voiceEnabled && prefs.edgeTtsEnabled && edgeTts && edgeTts.getSnapshot().status === 'idle') {
-      edgeTts.start();
-    }
+    syncEdgeRuntime();
     if (prefs.voiceEnabled && speech && (customSpeech || edgeNaturalVoice) && !primed) {
       primed = true;
       try {
@@ -1337,20 +1460,26 @@ export function createGameAudio(deps: GameAudioDeps = {}): GameAudio {
         return;
       }
       const turnedOn = (next.sfxEnabled && !prefs.sfxEnabled) || (next.voiceEnabled && !prefs.voiceEnabled);
+      const voiceChanged = next.voiceEnabled !== prefs.voiceEnabled;
       const edgeChanged = next.edgeTtsEnabled !== prefs.edgeTtsEnabled;
       prefs = next;
       saveAudioPrefs(storage, prefs);
       applyVolume();
+      if (voiceChanged) {
+        lastLine = null;
+      }
       if (!prefs.voiceEnabled) {
         queue = [];
         cancelSpeech();
+        setDucking(false);
       }
-      if (edgeChanged && edgeTts) {
-        if (prefs.edgeTtsEnabled) edgeTts.start();
-        else edgeTts.stop();
+      if (edgeChanged || voiceChanged) {
+        syncEdgeRuntime();
       }
-      // 设置改动来自用户点击，正好借这次手势完成解锁
-      if (turnedOn || (edgeChanged && prefs.edgeTtsEnabled)) unlock();
+      // 设置改动来自用户点击，正好借这次手势完成解锁并补预热当前游戏资源
+      if (turnedOn || (edgeChanged && prefs.edgeTtsEnabled && prefs.voiceEnabled)) {
+        unlock();
+      }
       for (const fn of [...prefListeners]) {
         try {
           fn();
@@ -1365,8 +1494,8 @@ export function createGameAudio(deps: GameAudioDeps = {}): GameAudio {
     },
     unlock,
     preloadGame(gameId) {
+      currentGameId = gameId;
       if (graph) runPreload(gameId);
-      else pendingPreloadGame = gameId;
     },
     playCue(id, options) {
       const spec = CUES[id];
@@ -1376,15 +1505,28 @@ export function createGameAudio(deps: GameAudioDeps = {}): GameAudio {
       if (last !== undefined && t - last < spec.gapMs) return false;
       const opts = options ?? {};
       const played = playSfxBuffer(id, opts) || run((k, at) => spec.build(k, at, opts));
-      if (played) lastPlayed.set(id, t);
-      return played;
+      if (played) {
+        lastPlayed.set(id, t);
+        return true;
+      }
+      // 手势刚触发异步 resume() 时顺延至恢复瞬间补播（限 250ms 内，解决首次点击丢音）
+      if (prefs.sfxEnabled && resumeInFlight) {
+        const queuedAt = t;
+        void resumeInFlight.then(() => {
+          if (now() - queuedAt > 250) return;
+          if (playSfxBuffer(id, opts) || run((k, at) => spec.build(k, at, opts))) {
+            lastPlayed.set(id, now());
+          }
+        });
+      }
+      return false;
     },
     synth: (build) => run(build),
     speakNarrator(text, options = {}) {
       const line = text.trim();
       if (!line) return null;
       const t = now();
-      if (lastLine && lastLine.text === line && t - lastLine.at < NARRATION_DEDUPE_MS) return null;
+      if (!options.force && lastLine && lastLine.text === line && t - lastLine.at < NARRATION_DEDUPE_MS) return null;
       lastLine = { text: line, at: t };
       const entry: NarrationLine = { id: ++lineSeq, text: line, tone: options.tone ?? 'neutral', at: t };
       for (const fn of [...narrationListeners]) {
@@ -1415,7 +1557,9 @@ export function createGameAudio(deps: GameAudioDeps = {}): GameAudio {
     },
     stopNarration() {
       queue = [];
+      lastLine = null;
       cancelSpeech();
+      setDucking(false);
     },
     subscribeNarration(fn) {
       narrationListeners.add(fn);
@@ -1447,6 +1591,9 @@ export function getGameAudio(): GameAudio {
       window.addEventListener('touchend', onGesture, opts);
       window.addEventListener('click', onGesture, opts);
       window.addEventListener('keydown', onGesture, opts);
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') engine.unlock();
+      });
     }
   }
   return shared;

@@ -1,9 +1,8 @@
-// 第二层端侧本地 AI 语音推理 Worker（WebNN -> WebGPU -> WASM 严格单后端回退链）：
-// - 仅当用户在声音面板主动开启「本地动态朗读」时才懒启动与下载模型；
-// - 多镜像拉取量化版 Kokoro-82M-v1.1-zh-ONNX 与中文男女双音色向量，校验内容类型与完整字节数，
-//   待会话验证通过后再持久化写入 Cache API，坏缓存自动删除重拉；
-// - 全部 session.run / clear_cache 严格串行化，队列中被新请求覆盖的旧合成自动取消，杜绝并发报错；
-// - ORT WASM 运行时同样多镜像探测回退（jsDelivr / Fastly / unpkg）。
+// 第二层端侧本地 AI 语音推理 Worker（WebNN -> WebGPU -> WASM 严格单后端 + 冒烟自检回退链）：
+// - 连接/分块读流均带 AbortController 超时，杜绝弱网或慢镜像卡死在 5%；
+// - 兼容 HTTP content-encoding 自动解压（仅无压缩时校验 exact Content-Length），消除冗余 120MB 拷贝降内存峰值；
+// - 创建硬件加速会话后必须通过短音素冒烟推理 + 有效有限值波形 + 耗时自检，不达标自动释放并降级至 WASM；
+// - 全部 ort.Tensor 在 finally 中显式 dispose() 防显存/堆泄漏；非 WASM 推理异常时自动重建 WASM 会话。
 import * as ort from 'onnxruntime-web/all';
 import { textToKokoroTokenIds } from './kokoro-zh-g2p';
 import type { VoicePersona } from './voice-catalog';
@@ -31,12 +30,14 @@ const VOICE_PATHS: Record<VoicePersona, string> = {
 };
 const MODEL_MIRRORS = ['https://hf-mirror.com', 'https://huggingface.co'] as const;
 const ORT_WASM_MIRRORS = [
-  'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/',
   'https://fastly.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/',
   'https://unpkg.com/onnxruntime-web@1.31.1/dist/',
+  'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/',
 ] as const;
 const SAMPLE_RATE = 24000;
 const STYLE_DIM = 256;
+const CONNECT_TIMEOUT_MS = 12_000;
+const CHUNK_IDLE_TIMEOUT_MS = 15_000;
 
 let session: ort.InferenceSession | null = null;
 let activeBackend: EdgeTtsBackend | null = null;
@@ -65,9 +66,9 @@ async function putCacheSafe(relPath: string, data: Uint8Array): Promise<void> {
   const cache = await openCacheSafe();
   if (!cache || data.byteLength <= 1024) return;
   try {
-    const copy = new Uint8Array(data.byteLength);
-    copy.set(data);
-    await cache.put(cacheKeyFor(relPath), new Response(copy, { headers: { 'content-type': 'application/octet-stream' } }));
+    // 直接包装视图构造 Blob 写入 Cache API，避免额外分配 120MB 拷贝
+    const view = new Uint8Array(data.buffer as ArrayBuffer, data.byteOffset, data.byteLength);
+    await cache.put(cacheKeyFor(relPath), new Response(new Blob([view], { type: 'application/octet-stream' })));
   } catch {
     /* 存储配额不足时忽略 */
   }
@@ -111,8 +112,14 @@ async function fetchAssetWithCache(
   let lastErr: unknown = null;
   for (const mirror of MODEL_MIRRORS) {
     const url = `${mirror}/${MODEL_REPO}/resolve/main/${relPath}`;
+    const ctl = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | null = setTimeout(() => ctl.abort(), CONNECT_TIMEOUT_MS);
+    const resetIdle = () => {
+      if (timer !== null) clearTimeout(timer);
+      timer = setTimeout(() => ctl.abort(), CHUNK_IDLE_TIMEOUT_MS);
+    };
     try {
-      const res = await fetch(url, { mode: 'cors' });
+      const res = await fetch(url, { mode: 'cors', signal: ctl.signal });
       if (!res.ok) {
         lastErr = new Error(`HTTP ${res.status}`);
         continue;
@@ -122,6 +129,7 @@ async function fetchAssetWithCache(
         lastErr = new Error('镜像返回异常网页');
         continue;
       }
+      const encoded = Boolean(res.headers.get('content-encoding'));
       const total = Number(res.headers.get('content-length') || 0);
       const reader = res.body?.getReader();
       let merged: Uint8Array;
@@ -129,6 +137,7 @@ async function fetchAssetWithCache(
         const chunks: Uint8Array[] = [];
         let loaded = 0;
         while (true) {
+          resetIdle();
           const { done, value } = await reader.read();
           if (done) break;
           if (value) {
@@ -143,12 +152,15 @@ async function fetchAssetWithCache(
           merged.set(c, offset);
           offset += c.byteLength;
         }
+        // 立刻释放分块引用，降低峰值内存
+        chunks.length = 0;
       } else {
+        resetIdle();
         merged = new Uint8Array(await res.arrayBuffer());
         options.onProgress?.(merged.byteLength, merged.byteLength);
       }
 
-      if (merged.byteLength < minBytes || (total > 0 && merged.byteLength !== total)) {
+      if (merged.byteLength < minBytes || (!encoded && total > 0 && merged.byteLength !== total)) {
         lastErr = new Error('下载内容不完整');
         continue;
       }
@@ -158,6 +170,8 @@ async function fetchAssetWithCache(
       return { data: merged, fromCache: false };
     } catch (err) {
       lastErr = err;
+    } finally {
+      if (timer !== null) clearTimeout(timer);
     }
   }
   throw lastErr instanceof Error ? lastErr : new Error('模型下载失败');
@@ -165,14 +179,15 @@ async function fetchAssetWithCache(
 
 async function resolveOrtWasmMirror(): Promise<string> {
   for (const base of ORT_WASM_MIRRORS) {
+    const ctl = new AbortController();
+    const t = setTimeout(() => ctl.abort(), 3500);
     try {
-      const ctl = new AbortController();
-      const t = setTimeout(() => ctl.abort(), 3500);
       const res = await fetch(`${base}ort-wasm-simd-threaded.jsep.mjs`, { method: 'HEAD', mode: 'cors', signal: ctl.signal });
-      clearTimeout(t);
       if (res.ok) return base;
     } catch {
       /* 尝试下一镜像 */
+    } finally {
+      clearTimeout(t);
     }
   }
   return ORT_WASM_MIRRORS[0];
@@ -184,36 +199,101 @@ async function configureOrtEnv(): Promise<void> {
   ort.env.wasm.simd = true;
 }
 
-/** 严格单目标 EP 回退链：WebNN(NPU) -> WebNN(GPU) -> WebGPU -> WASM，避免静默落回 WASM 却误报硬件加速。 */
-async function createSessionWithFallback(modelBytes: Uint8Array): Promise<{ sess: ort.InferenceSession; backend: EdgeTtsBackend }> {
+function isValidWaveform(data: Float32Array): boolean {
+  if (data.length < 128) return false;
+  let peak = 0;
+  for (let i = 0; i < data.length; i += 1) {
+    const v = data[i]!;
+    if (!Number.isFinite(v)) return false;
+    const a = Math.abs(v);
+    if (a > peak) peak = a;
+  }
+  return peak >= 1e-4;
+}
+
+function disposeTensorRecord(rec: Record<string, ort.Tensor>): void {
+  for (const t of Object.values(rec)) {
+    try {
+      t.dispose();
+    } catch {
+      /* 忽略 */
+    }
+  }
+}
+
+/** 对新建会话执行短音素冒烟推理，确认该后端不会在运行期抛错或输出全零/NaN。 */
+async function verifySessionSmoke(sess: ort.InferenceSession): Promise<boolean> {
+  const voice = voiceBank.suspense ?? voiceBank.party;
+  if (!voice || voice.length < STYLE_DIM) return true;
+  const style = new Float32Array(STYLE_DIM);
+  style.set(voice.subarray(0, STYLE_DIM));
+  const feeds: Record<string, ort.Tensor> = {
+    input_ids: new ort.Tensor('int64', BigInt64Array.from([0n, 43n, 171n, 0n]), [1, 4]),
+    style: new ort.Tensor('float32', style, [1, STYLE_DIM]),
+    speed: new ort.Tensor('float32', Float32Array.of(1.0), [1]),
+  };
+  let output: Record<string, ort.Tensor> | null = null;
+  try {
+    const t0 = Date.now();
+    output = await sess.run(feeds);
+    const elapsed = Date.now() - t0;
+    const outName = sess.outputNames[0] ?? 'waveform';
+    const tensor = output[outName];
+    if (!tensor || !(tensor.data instanceof Float32Array)) return false;
+    return isValidWaveform(tensor.data) && elapsed < 5000;
+  } catch {
+    return false;
+  } finally {
+    disposeTensorRecord(feeds);
+    if (output) disposeTensorRecord(output);
+  }
+}
+
+/** 严格单目标 EP + 冒烟自检回退链：WebNN(NPU) -> WebNN(GPU) -> WebGPU -> WASM。 */
+async function createSessionWithFallback(
+  modelBytes: Uint8Array,
+  wasmOnly = false,
+): Promise<{ sess: ort.InferenceSession; backend: EdgeTtsBackend }> {
   const nav = navigator as Navigator & { ml?: unknown; gpu?: unknown };
   const candidates: Array<{ name: EdgeTtsBackend; eps: ort.InferenceSession.ExecutionProviderConfig[] }> = [];
-  if (nav.ml) {
-    candidates.push({ name: 'webnn', eps: [{ name: 'webnn', deviceType: 'npu' }] });
-    candidates.push({ name: 'webnn', eps: [{ name: 'webnn', deviceType: 'gpu' }] });
-  }
-  if (nav.gpu) {
-    candidates.push({ name: 'webgpu', eps: ['webgpu'] });
+  if (!wasmOnly) {
+    if (nav.ml) {
+      candidates.push({ name: 'webnn', eps: [{ name: 'webnn', deviceType: 'npu' }] });
+      candidates.push({ name: 'webnn', eps: [{ name: 'webnn', deviceType: 'gpu' }] });
+    }
+    if (nav.gpu) {
+      candidates.push({ name: 'webgpu', eps: ['webgpu'] });
+    }
   }
   candidates.push({ name: 'wasm', eps: ['wasm'] });
 
   let lastErr: unknown = null;
   for (const c of candidates) {
+    let sess: ort.InferenceSession | null = null;
     try {
-      const sess = await ort.InferenceSession.create(modelBytes, {
+      sess = await ort.InferenceSession.create(modelBytes, {
         executionProviders: c.eps,
         graphOptimizationLevel: 'all',
       });
+      // 非 WASM 后端必须通过冒烟推理验证，杜绝“假就绪、真哑火”
+      if (c.name !== 'wasm') {
+        const ok = await verifySessionSmoke(sess);
+        if (!ok) {
+          await sess.release().catch(() => undefined);
+          continue;
+        }
+      }
       return { sess, backend: c.name };
     } catch (err) {
       lastErr = err;
+      if (sess) await sess.release().catch(() => undefined);
     }
   }
   throw lastErr instanceof Error ? lastErr : new Error('端侧推理后端初始化失败');
 }
 
-async function ensureInitialized(): Promise<void> {
-  if (session && activeBackend) {
+async function ensureInitialized(wasmOnly = false): Promise<void> {
+  if (session && activeBackend && (!wasmOnly || activeBackend === 'wasm')) {
     post({ type: 'ready', backend: activeBackend, cached: true });
     return;
   }
@@ -256,22 +336,20 @@ async function ensureInitialized(): Promise<void> {
       post({ type: 'progress', percent: 5, stageZh: '正在下载端侧中文语音模型…' });
       let model = await fetchAssetWithCache(MODEL_REL_PATH, { minBytes: 1024 * 1024, onProgress: reportProgress });
 
-      post({ type: 'progress', percent: 94, stageZh: '正在初始化硬件加速推理引擎…' });
+      post({ type: 'progress', percent: 94, stageZh: '正在初始化与自检硬件加速引擎…' });
       let created: { sess: ort.InferenceSession; backend: EdgeTtsBackend };
       try {
-        created = await createSessionWithFallback(model.data);
+        created = await createSessionWithFallback(model.data, wasmOnly);
       } catch (firstErr) {
         if (!model.fromCache) throw firstErr;
-        // 缓存模型损坏：自动清理并重拉一次
         await deleteCacheEntrySafe(MODEL_REL_PATH);
         lastReported = 5;
         post({ type: 'progress', percent: 5, stageZh: '本地缓存校验异常，正在重新下载…' });
         model = await fetchAssetWithCache(MODEL_REL_PATH, { skipCache: true, minBytes: 1024 * 1024, onProgress: reportProgress });
         post({ type: 'progress', percent: 94, stageZh: '正在重新初始化推理引擎…' });
-        created = await createSessionWithFallback(model.data);
+        created = await createSessionWithFallback(model.data, wasmOnly);
       }
 
-      // 验证会话创建成功后再落盘缓存，杜绝坏模型写入 Cache API
       if (!model.fromCache) {
         await putCacheSafe(MODEL_REL_PATH, model.data);
       }
@@ -290,13 +368,46 @@ async function ensureInitialized(): Promise<void> {
   return initPromise;
 }
 
+async function runInferenceOnce(sess: ort.InferenceSession, tokenIds: number[], voice: Float32Array, speed: number): Promise<Float32Array | null> {
+  const padded = new BigInt64Array(tokenIds.length + 2);
+  padded[0] = 0n;
+  for (let i = 0; i < tokenIds.length; i += 1) {
+    padded[i + 1] = BigInt(tokenIds[i]!);
+  }
+  padded[padded.length - 1] = 0n;
+
+  const maxRow = Math.max(0, Math.floor(voice.length / STYLE_DIM) - 1);
+  const row = Math.min(tokenIds.length, maxRow);
+  const style = new Float32Array(STYLE_DIM);
+  style.set(voice.subarray(row * STYLE_DIM, (row + 1) * STYLE_DIM));
+
+  const feeds: Record<string, ort.Tensor> = {
+    input_ids: new ort.Tensor('int64', padded, [1, padded.length]),
+    style: new ort.Tensor('float32', style, [1, STYLE_DIM]),
+    speed: new ort.Tensor('float32', Float32Array.of(speed), [1]),
+  };
+  let output: Record<string, ort.Tensor> | null = null;
+  try {
+    output = await sess.run(feeds);
+    const outName = sess.outputNames[0] ?? 'waveform';
+    const tensor = output[outName];
+    if (!tensor || !(tensor.data instanceof Float32Array) || !isValidWaveform(tensor.data)) return null;
+    const pcm = new Float32Array(tensor.data.length);
+    pcm.set(tensor.data);
+    return pcm;
+  } finally {
+    disposeTensorRecord(feeds);
+    if (output) disposeTensorRecord(output);
+  }
+}
+
 async function runSynthesizeSerial(reqId: number, text: string, persona: VoicePersona, speed = 0.96) {
   if (reqId < latestSynthId) {
     post({ type: 'error', requestId: reqId, messageZh: '已被新播报覆盖' });
     return;
   }
   try {
-    if (!session) await ensureInitialized();
+    if (!session) await ensureInitialized(false);
     if (!session || reqId < latestSynthId) {
       post({ type: 'error', requestId: reqId, messageZh: '端侧语音未就绪或已取消' });
       return;
@@ -312,34 +423,33 @@ async function runSynthesizeSerial(reqId: number, text: string, persona: VoicePe
       return;
     }
 
-    const padded = new BigInt64Array(tokenIds.length + 2);
-    padded[0] = 0n;
-    for (let i = 0; i < tokenIds.length; i += 1) {
-      padded[i + 1] = BigInt(tokenIds[i]!);
+    let pcm: Float32Array | null = null;
+    try {
+      pcm = await runInferenceOnce(session, tokenIds, voice, speed);
+    } catch {
+      pcm = null;
     }
-    padded[padded.length - 1] = 0n;
 
-    const maxRow = Math.max(0, Math.floor(voice.length / STYLE_DIM) - 1);
-    const row = Math.min(tokenIds.length, maxRow);
-    const style = new Float32Array(STYLE_DIM);
-    style.set(voice.subarray(row * STYLE_DIM, (row + 1) * STYLE_DIM));
+    // 非 WASM 后端运行期异常或输出无效波形：自动降级重建 WASM 会话重试一次
+    if (!pcm && activeBackend && activeBackend !== 'wasm') {
+      try {
+        await session.release();
+      } catch {
+        /* 忽略 */
+      }
+      session = null;
+      activeBackend = null;
+      initPromise = null;
+      await ensureInitialized(true);
+      if (session && reqId >= latestSynthId) {
+        pcm = await runInferenceOnce(session, tokenIds, voice, speed);
+      }
+    }
 
-    const feeds: Record<string, ort.Tensor> = {
-      input_ids: new ort.Tensor('int64', padded, [1, padded.length]),
-      style: new ort.Tensor('float32', style, [1, STYLE_DIM]),
-      speed: new ort.Tensor('float32', Float32Array.of(speed), [1]),
-    };
-
-    const output = await session.run(feeds);
-    const outName = session.outputNames[0] ?? 'waveform';
-    const tensor = output[outName];
-    if (!tensor || !(tensor.data instanceof Float32Array)) {
-      post({ type: 'error', requestId: reqId, messageZh: '未输出音频波形' });
+    if (!pcm) {
+      post({ type: 'error', requestId: reqId, messageZh: '未输出有效音频波形' });
       return;
     }
-
-    const pcm = new Float32Array(tensor.data.length);
-    pcm.set(tensor.data);
     post({ type: 'audio', requestId: reqId, pcm, sampleRate: SAMPLE_RATE }, [pcm.buffer]);
   } catch (err) {
     const msg = err instanceof Error ? err.message : '推理失败';
@@ -374,7 +484,7 @@ self.onmessage = (ev: MessageEvent<WorkerInMessage>) => {
   const msg = ev.data;
   if (!msg) return;
   if (msg.type === 'init') {
-    enqueueOp(() => ensureInitialized());
+    enqueueOp(() => ensureInitialized(false));
   } else if (msg.type === 'synthesize') {
     latestSynthId = Math.max(latestSynthId, msg.requestId);
     enqueueOp(() => runSynthesizeSerial(msg.requestId, msg.text, msg.persona, msg.speed));

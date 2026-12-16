@@ -326,6 +326,13 @@ export function useLiveKitVoice(params: UseLiveKitVoiceParams): LiveKitVoice {
         },
         reconnected: () => {
           setConnected(true);
+          const perm = s.publishPermission();
+          setLkCanPublish(perm);
+          setAudioBlocked(s.isAudioBlocked());
+          dispatch({
+            type: 'SERVER_POLICY_CHANGED',
+            canPublish: (policyRef.current ?? true) && (perm ?? true),
+          });
           statsStore.recordEvent('reconnected', '语音链路已自动恢复');
           dispatch({ type: 'CONNECTED', path: 'unknown', now: Date.now(), sessionGeneration: generation() });
           void reconcileMic();
@@ -364,7 +371,13 @@ export function useLiveKitVoice(params: UseLiveKitVoiceParams): LiveKitVoice {
       setRoomName(token.data.roomName);
       setConnected(true);
       setAudioBlocked(s.isAudioBlocked());
-      setLkCanPublish(s.publishPermission() ?? token.data.canPublish);
+      const initialLkPerm = s.publishPermission() ?? token.data.canPublish;
+      setLkCanPublish(initialLkPerm);
+      // 同步更新 obsRef 发言权，彻底消除夜晚刷新恢复进房时 reconcileMic 抢跑开麦的竞态
+      dispatch({
+        type: 'SERVER_POLICY_CHANGED',
+        canPublish: (policyRef.current ?? true) && (initialLkPerm ?? true),
+      });
       dispatch({ type: 'CONNECTED', path: 'unknown', now: Date.now(), sessionGeneration: gen });
       void reconcileMic();
 
@@ -389,6 +402,8 @@ export function useLiveKitVoice(params: UseLiveKitVoiceParams): LiveKitVoice {
               sessionGeneration: gen,
             });
             refreshLocalPublished();
+          } catch {
+            // 切网或音轨瞬时卸载时静默跳过本拍统计，避免 Unhandled Promise Rejection
           } finally {
             sampling = false;
           }
@@ -413,11 +428,35 @@ export function useLiveKitVoice(params: UseLiveKitVoiceParams): LiveKitVoice {
       setRemoteAudioTrackCount(0);
       setActiveSpeakerIds(new Set());
       setLkCanPublish(null);
+      setAudioBlocked(false);
+      setMicErrorZh(null);
+      setRelayAvailable(null);
       statsStore.reset();
       setRoomName(null);
       dispatch({ type: 'STOP', now: Date.now() });
     };
   }, [roomCode, playerId, recoveryToken, route, attempt, dispatch, reconcileMic, refreshLocalPublished, statsStore, withMember]);
+
+  // 当浏览器拦截远端语音自动播放时，借下一次任意用户手势自动恢复播放（尤其改善 iOS Safari 体验）
+  useEffect(() => {
+    if (!audioBlocked) return;
+    const onGesture = () => {
+      const s = sessionRef.current;
+      if (!s) return;
+      void s.resumeAudio().then(setAudioBlocked, () => undefined);
+    };
+    const opts: AddEventListenerOptions = { capture: true, passive: true };
+    window.addEventListener('pointerdown', onGesture, opts);
+    window.addEventListener('touchend', onGesture, opts);
+    window.addEventListener('click', onGesture, opts);
+    window.addEventListener('keydown', onGesture, opts);
+    return () => {
+      window.removeEventListener('pointerdown', onGesture, opts);
+      window.removeEventListener('touchend', onGesture, opts);
+      window.removeEventListener('click', onGesture, opts);
+      window.removeEventListener('keydown', onGesture, opts);
+    };
+  }, [audioBlocked]);
 
   // ---------------------------------------------------------------- 对外操作
 
@@ -436,9 +475,15 @@ export function useLiveKitVoice(params: UseLiveKitVoiceParams): LiveKitVoice {
   );
 
   const toggleMic = useCallback(() => {
+    const hadErr = micErrorZh !== null;
     setMicErrorZh(null);
+    // 若用户原本意愿为开麦但因临时错误未发布，点按优先直接重试收敛而非误切为闭麦
+    if (hadErr && obsRef.current.userDesiredMicEnabled && !isLocalAudioPublished) {
+      void reconcileMic();
+      return;
+    }
     onSetUserMutedRef.current(obsRef.current.userDesiredMicEnabled);
-  }, []);
+  }, [isLocalAudioPublished, micErrorZh, reconcileMic]);
 
   const resumeAudio = useCallback(() => {
     const s = sessionRef.current;

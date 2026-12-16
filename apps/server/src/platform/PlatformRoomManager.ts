@@ -19,6 +19,8 @@ import {
   clientEventSchema,
   normalizeComparableKey,
   normalizeUserText,
+  type BotDifficulty,
+  type BotThoughtEntry,
   type ClientEvent,
   type ErrorCode,
   type GenericRoomSnapshot,
@@ -28,6 +30,9 @@ import {
   type RoomChatMessage,
   type WebrtcDashboardMember,
 } from '@online/shared';
+import type { BotManager } from '../bots/BotManager.js';
+import { pickUnusedBotPersona, type BotPersona } from '../bots/personas.js';
+import type { BotMemberInfo } from '../bots/types.js';
 import { resolveTimingConfig, type ServerTimingConfig } from '../config.js';
 import {
   formatLiveKitRoomName,
@@ -47,8 +52,10 @@ const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const DEFAULT_MAX_ROOMS = 500;
 const MAX_COMMAND_CACHE_PER_PLAYER = 128;
 const MAX_ROOM_CHAT_MESSAGES = 80;
+const MAX_BOT_THOUGHTS_PER_ROUND = 80;
 const CHAT_RATE_WINDOW_MS = 3_000;
 const CHAT_RATE_MAX_MESSAGES = 5;
+const TERMINAL_PHASES = new Set(['GAME_OVER', 'RESOLUTION', 'RESULT']);
 
 interface PublicMember {
   readonly playerId: string;
@@ -63,6 +70,9 @@ interface PublicMember {
   readonly colorIndex: number;
   /** 按接收方成员各自单调递增的快照版本号，彻底消除夜晚私发快照引发的版本号侧信道泄露。 */
   stateVersion: number;
+  readonly isBot?: boolean;
+  readonly botDifficulty?: BotDifficulty;
+  readonly botPersona?: BotPersona;
 }
 
 type CachedCommandResult =
@@ -77,9 +87,14 @@ interface PublicRoom {
   readonly members: Map<string, PublicMember>;
   readonly createdAt: number;
   lastActivityAt: number;
+  /** 仅由真人玩家操作更新的活跃时间戳，防止孤儿房陪玩自循环永远不回收。 */
+  lastHumanActivityAt: number;
   mediaPolicy: MediaPolicy;
   /** 房间公共文字聊天环形缓冲（最近 80 条），断线重连自动恢复。 */
   readonly chatMessages: RoomChatMessage[];
+  /** 本局智能陪玩私有内心独白（局内严格保密，仅在终局阶段公开用于赛后复盘）。 */
+  readonly botThoughts: BotThoughtEntry[];
+  lastObservedPhase: string;
   /** 按成员 playerId 隔离的公屏发言滑动窗口时间戳（3 秒最多 5 条）。 */
   readonly chatTimestampsByPlayer: Map<string, number[]>;
   /** 按成员 playerId 分桶的命令幂等缓存，避免高频画手把其他玩家的 commandId 挤出缓存。 */
@@ -97,6 +112,7 @@ export interface PlatformRoomManagerOptions {
   readonly pluginRegistry: GamePluginRegistry;
   readonly timing?: Partial<ServerTimingConfig>;
   readonly voiceService?: LiveKitVoiceService;
+  readonly botManager?: BotManager;
   /** 单进程允许同时存在的最大房间数（默认 500），超限返回 SERVER_BUSY。 */
   readonly maxRooms?: number;
 }
@@ -155,7 +171,11 @@ function toPluginCommand(
         | 'leave_room'
         | 'toggle_ready'
         | 'set_voice_mute_preference'
-        | 'send_room_chat';
+        | 'send_room_chat'
+        | 'invite_bot'
+        | 'fill_bots'
+        | 'remove_bot'
+        | 'clear_bots';
     }
   >,
   isHost: boolean,
@@ -182,6 +202,7 @@ export class PlatformRoomManager {
   private readonly pluginRegistry: GamePluginRegistry;
   private readonly timing: ServerTimingConfig;
   private readonly voiceService?: LiveKitVoiceService;
+  private readonly botManager?: BotManager;
   private readonly maxRooms: number;
   private gcTimer: ReturnType<typeof setInterval> | null = null;
   private closed = false;
@@ -190,10 +211,48 @@ export class PlatformRoomManager {
     this.pluginRegistry = options.pluginRegistry;
     this.timing = resolveTimingConfig(options.timing);
     this.voiceService = options.voiceService;
+    this.botManager = options.botManager;
     this.maxRooms =
       options.maxRooms !== undefined && options.maxRooms >= 1
         ? Math.trunc(options.maxRooms)
         : DEFAULT_MAX_ROOMS;
+
+    if (this.botManager) {
+      this.botManager.attachBridge({
+        getPrivateSnapshot: (roomCode, botPlayerId) => {
+          const room = this.rooms.get(roomCode);
+          if (!room || !room.members.has(botPlayerId)) return null;
+          return this.projectRoomSnapshot(room, botPlayerId, false);
+        },
+        getRoomBots: (roomCode) => {
+          const room = this.rooms.get(roomCode);
+          if (!room) return [];
+          const list: BotMemberInfo[] = [];
+          for (const m of room.members.values()) {
+            if (m.isBot && m.botDifficulty && m.botPersona) {
+              list.push({
+                playerId: m.playerId,
+                nickname: m.nickname,
+                difficulty: m.botDifficulty,
+                persona: m.botPersona,
+              });
+            }
+          }
+          return list;
+        },
+        hasConnectedHuman: (roomCode) => {
+          const room = this.rooms.get(roomCode);
+          if (!room) return false;
+          return [...room.members.values()].some((m) => !m.isBot && m.isConnected);
+        },
+        executeBotGameCommand: (roomCode, botPlayerId, action, payload) =>
+          this.executeBotGameCommand(roomCode, botPlayerId, action, payload),
+        executeBotChat: (roomCode, botPlayerId, content) =>
+          this.executeBotChat(roomCode, botPlayerId, content),
+        recordBotThought: (roomCode, botPlayerId, phase, thought) =>
+          this.recordBotThought(roomCode, botPlayerId, phase, thought),
+      });
+    }
 
     if (this.timing.gcIntervalMs > 0) {
       this.gcTimer = setInterval(() => {
@@ -288,6 +347,7 @@ export class PlatformRoomManager {
 
       member.isConnected = false;
       room.lastActivityAt = Date.now();
+      room.lastHumanActivityAt = room.lastActivityAt;
       this.broadcastSnapshotsToRoom(room);
 
       // 房主断线绝不暂停对局，仅在超过宽限期后顺延房主给最早入房的在线成员
@@ -400,6 +460,7 @@ export class PlatformRoomManager {
    */
   close(): void {
     this.closed = true;
+    this.botManager?.close();
     if (this.gcTimer !== null) {
       clearInterval(this.gcTimer);
       this.gcTimer = null;
@@ -597,9 +658,15 @@ export class PlatformRoomManager {
       },
       sendToPlayer: (targetPlayerId, event) => {
         this.sendToPlayer(targetPlayerId, event);
+        if (event.event === 'plugin_event') {
+          this.botManager?.onPluginEvent(roomRef.roomCode, roomRef.gameId, event.kind, targetPlayerId);
+        }
       },
       broadcastEvent: (event) => {
         this.broadcastToRoom(roomRef, event);
+        if (event.event === 'plugin_event') {
+          this.botManager?.onPluginEvent(roomRef.roomCode, roomRef.gameId, event.kind);
+        }
       },
       sendSnapshotToPlayer: (targetPlayerId) => {
         // 仅递增并推送给目标接收者，绝不触动房间其他成员的 stateVersion
@@ -620,8 +687,11 @@ export class PlatformRoomManager {
       members,
       createdAt: now,
       lastActivityAt: now,
+      lastHumanActivityAt: now,
       mediaPolicy: { ...session.getMediaPolicy() },
       chatMessages: [],
+      botThoughts: [],
+      lastObservedPhase: session.getPhase(),
       chatTimestampsByPlayer: new Map<string, number[]>(),
       commandAcksByPlayer: new Map<string, Map<string, CachedCommandResult>>(),
       hostDisconnectTimer: null,
@@ -875,7 +945,8 @@ export class PlatformRoomManager {
         roomCode: room.roomCode,
       });
 
-      if (room.members.size === 0) {
+      const remainingHumans = [...room.members.values()].some((m) => !m.isBot);
+      if (room.members.size === 0 || !remainingHumans) {
         this.destroyRoomResources(room);
         this.rooms.delete(room.roomCode);
         return;
@@ -968,6 +1039,7 @@ export class PlatformRoomManager {
     }
 
     room.lastActivityAt = Date.now();
+    room.lastHumanActivityAt = room.lastActivityAt;
 
     let outcome: GamePluginCommandOutcome;
     if (msg.event === 'toggle_ready') {
@@ -1041,16 +1113,25 @@ export class PlatformRoomManager {
             roomCode: room.roomCode,
             message: chatMsg,
           });
+          this.botManager?.onRoomChat(room.roomCode, room.gameId, chatMsg);
           outcome = { ok: true };
         }
       }
+    } else if (msg.event === 'invite_bot') {
+      outcome = this.handleInviteBot(room, member, msg.difficulty);
+    } else if (msg.event === 'fill_bots') {
+      outcome = this.handleFillBots(room, member, msg.difficulty, msg.targetCount);
+    } else if (msg.event === 'remove_bot') {
+      outcome = this.handleRemoveBot(room, member, msg.playerId);
+    } else if (msg.event === 'clear_bots') {
+      outcome = this.handleClearBots(room, member);
     } else {
       // 所有具体游戏命令统一通过插件 SPI 路由，异常由外层 try/catch 隔离为中文 INTERNAL_ERROR
       const pluginCmd = toPluginCommand(msg, member.isHost);
       outcome = room.session.handleGameCommand(member.playerId, pluginCmd);
       if (outcome.ok && outcome.resetLobbyReadiness) {
         for (const m of room.members.values()) {
-          m.isReady = m.isHost;
+          m.isReady = m.isHost || Boolean(m.isBot);
         }
         this.broadcastSnapshotsToRoom(room);
       }
@@ -1123,6 +1204,7 @@ export class PlatformRoomManager {
     }> = [];
 
     for (const member of room.members.values()) {
+      if (member.isBot) continue;
       const effectivePolicy = this.resolveMemberMediaPolicy(
         room,
         member.playerId,
@@ -1185,8 +1267,10 @@ export class PlatformRoomManager {
       (a, b) => a.joinedAt - b.joinedAt,
     );
     const nextHost =
+      candidates.find((m) => !m.isBot && m.isConnected && !m.isHost) ??
+      candidates.find((m) => !m.isBot && m.isConnected) ??
+      candidates.find((m) => !m.isBot) ??
       candidates.find((m) => m.isConnected && !m.isHost) ??
-      candidates.find((m) => m.isConnected) ??
       candidates[0];
     if (!nextHost) return;
 
@@ -1199,9 +1283,14 @@ export class PlatformRoomManager {
   private projectRoomSnapshot(
     room: PublicRoom,
     forPlayerId: string,
+    bumpVersion = true,
   ): GenericRoomSnapshot {
     const targetMember = room.members.get(forPlayerId);
-    const nextVersion = targetMember ? ++targetMember.stateVersion : 1;
+    const nextVersion = targetMember
+      ? bumpVersion
+        ? ++targetMember.stateVersion
+        : Math.max(1, targetMember.stateVersion)
+      : 1;
 
     const members: PublicMemberView[] = [...room.members.values()]
       .sort((a, b) => a.joinedAt - b.joinedAt)
@@ -1214,12 +1303,20 @@ export class PlatformRoomManager {
         joinedAt: m.joinedAt,
         voiceMutedByUser: m.voiceMutedByUser,
         colorIndex: m.colorIndex,
+        ...(m.isBot
+          ? {
+              isBot: true,
+              botDifficulty: m.botDifficulty,
+              botPersonaLabel: m.botPersona?.labelZh,
+            }
+          : {}),
       }));
 
     const effectiveVoicePolicy = this.resolveMemberMediaPolicy(
       room,
       forPlayerId,
     );
+    const revealThoughts = TERMINAL_PHASES.has(room.session.getPhase());
 
     const roomMeta = {
       roomCode: room.roomCode,
@@ -1228,6 +1325,7 @@ export class PlatformRoomManager {
       members,
       voicePolicy: { ...effectiveVoicePolicy },
       chatMessages: [...room.chatMessages],
+      botThoughts: revealThoughts ? [...room.botThoughts] : [],
     };
 
     return {
@@ -1236,6 +1334,231 @@ export class PlatformRoomManager {
       room: roomMeta,
       game: room.session.projectSnapshot(forPlayerId),
     };
+  }
+
+  private handleInviteBot(
+    room: PublicRoom,
+    actor: PublicMember,
+    difficulty: BotDifficulty,
+  ): GamePluginCommandOutcome {
+    if (!actor.isHost) {
+      return { ok: false, code: 'HOST_ONLY', messageZh: ERROR_MESSAGES.HOST_ONLY };
+    }
+    if (room.session.getPhase() !== 'LOBBY') {
+      return { ok: false, code: 'INVALID_PHASE', messageZh: '仅可在准备大厅邀请智能陪玩' };
+    }
+    if (room.members.size >= room.plugin.meta.maxPlayers) {
+      return { ok: false, code: 'ROOM_FULL', messageZh: ERROR_MESSAGES.ROOM_FULL };
+    }
+    const created = this.addSingleBotMember(room, difficulty);
+    this.broadcastSnapshotsToRoom(room);
+    return { ok: true, messageZh: `已邀请智能陪玩「${created.nickname}」入房` };
+  }
+
+  private handleFillBots(
+    room: PublicRoom,
+    actor: PublicMember,
+    difficulty: BotDifficulty,
+    targetCount?: number,
+  ): GamePluginCommandOutcome {
+    if (!actor.isHost) {
+      return { ok: false, code: 'HOST_ONLY', messageZh: ERROR_MESSAGES.HOST_ONLY };
+    }
+    if (room.session.getPhase() !== 'LOBBY') {
+      return { ok: false, code: 'INVALID_PHASE', messageZh: '仅可在准备大厅补齐智能陪玩' };
+    }
+    const desired = Math.min(
+      room.plugin.meta.maxPlayers,
+      Math.max(room.plugin.meta.minPlayers, targetCount ?? room.plugin.meta.minPlayers),
+    );
+    const needed = Math.max(0, desired - room.members.size);
+    if (needed === 0) {
+      return { ok: true, messageZh: '当前人数已满足开局要求' };
+    }
+    for (let i = 0; i < needed; i += 1) {
+      if (room.members.size >= room.plugin.meta.maxPlayers) break;
+      this.addSingleBotMember(room, difficulty);
+    }
+    this.broadcastSnapshotsToRoom(room);
+    return { ok: true, messageZh: `已补齐 ${needed} 位智能陪玩，可随时开始对局` };
+  }
+
+  private handleRemoveBot(
+    room: PublicRoom,
+    actor: PublicMember,
+    targetPlayerId: string,
+  ): GamePluginCommandOutcome {
+    if (!actor.isHost) {
+      return { ok: false, code: 'HOST_ONLY', messageZh: ERROR_MESSAGES.HOST_ONLY };
+    }
+    if (room.session.getPhase() !== 'LOBBY') {
+      return { ok: false, code: 'INVALID_PHASE', messageZh: '仅可在准备大厅请出智能陪玩' };
+    }
+    const target = room.members.get(targetPlayerId);
+    if (!target || !target.isBot) {
+      return { ok: false, code: 'INVALID_TARGET', messageZh: '只能请出房内的智能陪玩玩家' };
+    }
+    room.members.delete(targetPlayerId);
+    room.commandAcksByPlayer.delete(targetPlayerId);
+    room.chatTimestampsByPlayer.delete(targetPlayerId);
+    room.session.onMemberLeft?.(targetPlayerId);
+    this.broadcastSnapshotsToRoom(room);
+    return { ok: true, messageZh: `已请出智能陪玩「${target.nickname}」` };
+  }
+
+  private handleClearBots(room: PublicRoom, actor: PublicMember): GamePluginCommandOutcome {
+    if (!actor.isHost) {
+      return { ok: false, code: 'HOST_ONLY', messageZh: ERROR_MESSAGES.HOST_ONLY };
+    }
+    if (room.session.getPhase() !== 'LOBBY') {
+      return { ok: false, code: 'INVALID_PHASE', messageZh: '仅可在准备大厅清空智能陪玩' };
+    }
+    let removed = 0;
+    for (const m of [...room.members.values()]) {
+      if (!m.isBot) continue;
+      room.members.delete(m.playerId);
+      room.commandAcksByPlayer.delete(m.playerId);
+      room.chatTimestampsByPlayer.delete(m.playerId);
+      room.session.onMemberLeft?.(m.playerId);
+      removed += 1;
+    }
+    if (removed > 0) this.broadcastSnapshotsToRoom(room);
+    return { ok: true, messageZh: removed > 0 ? `已请出全部 ${removed} 位智能陪玩` : '房内当前没有智能陪玩' };
+  }
+
+  private addSingleBotMember(room: PublicRoom, difficulty: BotDifficulty): PublicMember {
+    const usedNorms = new Set<string>();
+    for (const m of room.members.values()) usedNorms.add(m.normalizedNickname);
+    const { persona, nickname } = pickUnusedBotPersona(usedNorms);
+    const playerId = `bot-${crypto.randomUUID()}`;
+    const member: PublicMember = {
+      playerId,
+      nickname,
+      normalizedNickname: normalizeComparableKey(nickname),
+      recoveryToken: generateRecoveryToken(),
+      isHost: false,
+      isConnected: true,
+      isReady: true,
+      joinedAt: Date.now() + room.members.size,
+      voiceMutedByUser: false,
+      colorIndex: this.allocateColorIndex(room),
+      stateVersion: 0,
+      isBot: true,
+      botDifficulty: difficulty,
+      botPersona: persona,
+    };
+    room.members.set(playerId, member);
+    room.session.onMemberJoined?.(playerId);
+    return member;
+  }
+
+  private executeBotGameCommand(
+    roomCode: string,
+    botPlayerId: string,
+    action: string,
+    payload: Record<string, unknown>,
+  ): GamePluginCommandOutcome {
+    if (this.closed) {
+      return { ok: false, code: 'INTERNAL_ERROR', messageZh: ERROR_MESSAGES.INTERNAL_ERROR };
+    }
+    const room = this.rooms.get(roomCode);
+    const member = room?.members.get(botPlayerId);
+    if (!room || !member || !member.isBot) {
+      return { ok: false, code: 'NOT_IN_ROOM', messageZh: ERROR_MESSAGES.NOT_IN_ROOM };
+    }
+    room.lastActivityAt = Date.now();
+    try {
+      const outcome = room.session.handleGameCommand(botPlayerId, {
+        action,
+        payload,
+        isHost: false,
+      });
+      if (outcome.ok && outcome.resetLobbyReadiness) {
+        for (const m of room.members.values()) {
+          m.isReady = m.isHost || Boolean(m.isBot);
+        }
+        this.broadcastSnapshotsToRoom(room);
+      }
+      return outcome;
+    } catch {
+      return { ok: false, code: 'INTERNAL_ERROR', messageZh: ERROR_MESSAGES.INTERNAL_ERROR };
+    }
+  }
+
+  private executeBotChat(
+    roomCode: string,
+    botPlayerId: string,
+    rawContent: string,
+  ): GamePluginCommandOutcome {
+    if (this.closed) {
+      return { ok: false, code: 'INTERNAL_ERROR', messageZh: ERROR_MESSAGES.INTERNAL_ERROR };
+    }
+    const room = this.rooms.get(roomCode);
+    const member = room?.members.get(botPlayerId);
+    if (!room || !member || !member.isBot) {
+      return { ok: false, code: 'NOT_IN_ROOM', messageZh: ERROR_MESSAGES.NOT_IN_ROOM };
+    }
+    const content = normalizeUserText(rawContent).slice(0, 200);
+    if (!content) {
+      return { ok: false, code: 'INVALID_MESSAGE', messageZh: ERROR_MESSAGES.INVALID_MESSAGE };
+    }
+    const effectivePolicy = this.resolveMemberMediaPolicy(room, member.playerId);
+    if (!effectivePolicy.canPublishAudio) {
+      return { ok: false, code: 'CHAT_MUTED', messageZh: ERROR_MESSAGES.CHAT_MUTED };
+    }
+    if (!this.consumeChatRateSlot(room, member.playerId)) {
+      return { ok: false, code: 'RATE_LIMITED', messageZh: ERROR_MESSAGES.RATE_LIMITED };
+    }
+    const sanitized = room.session.sanitizeRoomChat
+      ? room.session.sanitizeRoomChat(member.playerId, content)
+      : { allow: true as const, content };
+    if (!sanitized.allow) {
+      return { ok: false, code: sanitized.code, messageZh: sanitized.messageZh };
+    }
+    room.lastActivityAt = Date.now();
+    const chatMsg: RoomChatMessage = {
+      id: crypto.randomUUID(),
+      playerId: member.playerId,
+      nickname: member.nickname,
+      colorIndex: member.colorIndex,
+      content: sanitized.content,
+      sentAt: Date.now(),
+    };
+    room.chatMessages.push(chatMsg);
+    if (room.chatMessages.length > MAX_ROOM_CHAT_MESSAGES) {
+      room.chatMessages.shift();
+    }
+    this.broadcastToRoom(room, {
+      event: 'room_chat_message',
+      roomCode: room.roomCode,
+      message: chatMsg,
+    });
+    this.botManager?.onRoomChat(room.roomCode, room.gameId, chatMsg);
+    return { ok: true };
+  }
+
+  private recordBotThought(
+    roomCode: string,
+    botPlayerId: string,
+    phase: string,
+    rawThought: string,
+  ): void {
+    const room = this.rooms.get(roomCode);
+    const member = room?.members.get(botPlayerId);
+    if (!room || !member || !member.isBot) return;
+    const thought = normalizeUserText(rawThought).slice(0, 220);
+    if (!thought) return;
+    room.botThoughts.push({
+      id: crypto.randomUUID(),
+      playerId: member.playerId,
+      nickname: member.nickname,
+      phase,
+      thought,
+      at: Date.now(),
+    });
+    if (room.botThoughts.length > MAX_BOT_THOUGHTS_PER_ROUND) {
+      room.botThoughts.shift();
+    }
   }
 
   private toPluginMembers(room: PublicRoom): PlatformMemberSnapshot[] {
@@ -1252,11 +1575,17 @@ export class PlatformRoomManager {
   }
 
   private broadcastSnapshotsToRoom(room: PublicRoom): void {
+    const currentPhase = room.session.getPhase();
+    if (room.lastObservedPhase === 'LOBBY' && currentPhase !== 'LOBBY') {
+      room.botThoughts.length = 0;
+    }
+    room.lastObservedPhase = currentPhase;
     for (const member of room.members.values()) {
-      if (member.isConnected) {
+      if (member.isConnected && !member.isBot) {
         this.sendSnapshotToPlayer(room, member.playerId);
       }
     }
+    this.botManager?.onRoomSnapshot(room.roomCode, room.gameId);
   }
 
   private sendSnapshotToPlayer(room: PublicRoom, playerId: string): void {
@@ -1348,8 +1677,13 @@ export class PlatformRoomManager {
   private collectIdleRooms(): void {
     const now = Date.now();
     for (const [roomCode, room] of this.rooms.entries()) {
-      const anyConnected = [...room.members.values()].some((m) => m.isConnected);
-      if (!anyConnected && now - room.lastActivityAt > this.timing.roomIdleTtlMs) {
+      const anyConnectedHuman = [...room.members.values()].some(
+        (m) => m.isConnected && !m.isBot,
+      );
+      if (
+        !anyConnectedHuman &&
+        now - room.lastHumanActivityAt > this.timing.roomIdleTtlMs
+      ) {
         this.destroyRoomResources(room);
         this.rooms.delete(roomCode);
       }
@@ -1357,6 +1691,7 @@ export class PlatformRoomManager {
   }
 
   private destroyRoomResources(room: PublicRoom): void {
+    this.botManager?.onRoomDestroyed(room.roomCode);
     if (room.hostDisconnectTimer !== null) {
       clearTimeout(room.hostDisconnectTimer);
       room.hostDisconnectTimer = null;

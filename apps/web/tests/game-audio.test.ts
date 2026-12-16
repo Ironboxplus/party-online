@@ -512,7 +512,9 @@ describe('普通话语音挑选', () => {
           queueMicrotask(() => fakeWorker.onmessage?.({ data: { type: 'ready', backend: 'webgpu', cached: true } } as MessageEvent));
         } else if (msg.type === 'synthesize' && msg.requestId !== undefined) {
           synthesized.push(msg.text ?? '');
-          const pcm = new Float32Array(480);
+          // 构造有效非静音正弦测试波形，验证 PCM 清洗与播放通路
+          const pcm = new Float32Array(1200);
+          for (let i = 0; i < pcm.length; i += 1) pcm[i] = Math.sin(i * 0.15) * 0.5;
           queueMicrotask(() =>
             fakeWorker.onmessage?.({ data: { type: 'audio', requestId: msg.requestId, pcm, sampleRate: 24000 } } as MessageEvent),
           );
@@ -564,7 +566,11 @@ describe('普通话语音挑选', () => {
       interrupt: true,
     });
     await vi.waitFor(() => expect(synthesized).toEqual(['第1轮任务，请队长林夕提名2人车队']));
-    await vi.waitFor(() => expect(playedSources).toContain(480));
+    await vi.waitFor(() => expect(playedSources.some((len) => len >= 64)).toBe(true));
+
+    // 4. 关闭法官语音开关时必须同步终止端侧 Worker（杜绝后台偷跑与占内存）
+    audio.setPrefs({ voiceEnabled: false });
+    expect(edgeTts.getSnapshot().status).toBe('idle');
   });
 
   it('端侧合成失败或返回空时自动回退第一层预烘焙通用主句，且拉取失败仅冷却不过期拉黑', async () => {

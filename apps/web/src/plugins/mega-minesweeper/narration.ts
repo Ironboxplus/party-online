@@ -47,6 +47,7 @@ export function minesweeperDeltaBeats(p: MegaMinesweeperDeltaEventPayload, myPla
           cue: 'mine_explode',
           impact: { tone: 'red', shake: true },
           speak: seconds ? `踩到地雷，眩晕${seconds}秒` : '踩到地雷',
+          clips: ['ms_mine_exploded'],
           dynamic: true,
           persona: 'party',
           interrupt: true,

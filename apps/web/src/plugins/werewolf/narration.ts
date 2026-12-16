@@ -49,6 +49,7 @@ function resolutionBeats(s: WerewolfSnapshot): StageBeat[] {
       impact: { tone: 'red', shake: true },
       speak: `猎人开枪带走一人。${title}`,
       clips: ['onw_hunter_shot', ...winClips],
+      dynamic: r.winningTeams.length > 1,
       interrupt: true,
       tone: 'danger',
     },

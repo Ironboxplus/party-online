@@ -109,6 +109,7 @@ export const VOICE_CLIP_IDS = [
   'bb_start',
   'bb_eliminated',
   'ms_start',
+  'ms_mine_exploded',
   'dg_choose_me',
   'dg_choose_other',
   'dg_draw_me',
@@ -184,15 +185,15 @@ export const GAME_PRELOAD_MAP: Record<
   { readonly sfx: readonly CueId[]; readonly voice: readonly VoiceClipId[] }
 > = {
   'one-night-werewolf': {
-    sfx: ['ui_tap', 'ui_confirm', 'night_fall', 'wolf_howl', 'role_wake', 'dawn_break', 'vote_lock'],
+    sfx: ['ui_tap', 'ui_confirm', 'night_fall', 'wolf_howl', 'role_wake', 'dawn_break', 'vote_lock', 'gunshot', 'victory_fanfare', 'defeat_toll'],
     voice: ['onw_night_fall', 'onw_dawn', 'onw_voting'],
   },
   'classic-werewolf': {
-    sfx: ['ui_tap', 'ui_confirm', 'night_fall', 'wolf_howl', 'potion_bubble', 'dawn_break', 'vote_lock'],
+    sfx: ['ui_tap', 'ui_confirm', 'night_fall', 'wolf_howl', 'potion_bubble', 'shield_clang', 'dawn_break', 'vote_lock', 'gunshot', 'spy_alert', 'victory_fanfare', 'defeat_toll'],
     voice: ['cw_night_1', 'cw_wake_ws', 'cw_wake_witch', 'cw_dawn_peace', 'cw_dawn_dead'],
   },
   avalon: {
-    sfx: ['ui_tap', 'ui_confirm', 'roundtable_bell', 'sword_vote', 'quest_success', 'quest_fail'],
+    sfx: ['ui_tap', 'ui_confirm', 'roundtable_bell', 'sword_vote', 'quest_success', 'quest_fail', 'assassin_blade', 'victory_fanfare', 'defeat_toll'],
     voice: ['av_propose_1', 'av_team_vote', 'av_quest_vote'],
   },
   'bubble-battle': {
@@ -200,15 +201,15 @@ export const GAME_PRELOAD_MAP: Record<
     voice: ['bb_start', 'bb_eliminated'],
   },
   'mega-minesweeper': {
-    sfx: ['mine_reveal', 'mine_cascade', 'mine_flag', 'mine_wrong_flag', 'mine_explode'],
-    voice: ['ms_start'],
+    sfx: ['mine_reveal', 'mine_cascade', 'mine_flag', 'mine_wrong_flag', 'mine_explode', 'victory_fanfare'],
+    voice: ['ms_start', 'ms_mine_exploded'],
   },
   spyfall: {
-    sfx: ['ui_tap', 'ui_confirm', 'role_wake', 'spy_alert', 'vote_lock'],
+    sfx: ['ui_tap', 'ui_confirm', 'role_wake', 'spy_alert', 'vote_lock', 'victory_fanfare', 'defeat_toll'],
     voice: ['sp_start', 'sp_accuse', 'sp_final_vote'],
   },
   'draw-guess': {
-    sfx: ['ui_tap', 'ui_confirm', 'role_wake', 'guess_hit'],
+    sfx: ['ui_tap', 'ui_confirm', 'role_wake', 'guess_hit', 'victory_fanfare'],
     voice: ['dg_choose_me', 'dg_choose_other', 'dg_draw_me', 'dg_draw_other', 'dg_reveal'],
   },
 };

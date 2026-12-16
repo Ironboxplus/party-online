@@ -16,6 +16,7 @@
 import {
   normalizeUserText,
   platformServerEventSchema,
+  type BotDifficulty,
   type ClientEvent,
   type GenericRoomSnapshot,
   type MediaPolicy,
@@ -541,6 +542,22 @@ export class PlatformClient {
     const text = normalizeUserText(content).slice(0, ROOM_CHAT_MAX_LENGTH);
     if (text.length === 0) return null;
     return this.send({ event: 'send_room_chat', content: text });
+  }
+
+  inviteBot(difficulty: BotDifficulty = 'normal'): string | null {
+    return this.send({ event: 'invite_bot', difficulty });
+  }
+
+  fillBots(difficulty: BotDifficulty = 'normal', targetCount?: number): string | null {
+    return this.send({ event: 'fill_bots', difficulty, ...(targetCount !== undefined ? { targetCount } : {}) });
+  }
+
+  removeBot(playerId: string): string | null {
+    return this.send({ event: 'remove_bot', playerId });
+  }
+
+  clearBots(): string | null {
+    return this.send({ event: 'clear_bots' });
   }
 
   dismissNotice(id: number): void {

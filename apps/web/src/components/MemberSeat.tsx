@@ -172,6 +172,11 @@ export function MemberSeat(p: MemberSeatProps) {
             你
           </span>
         )}
+        {p.member.isBot && (
+          <span className="shrink-0 rounded-full bg-gold/20 px-1 text-[10px] font-bold text-gold ring-1 ring-gold/35">
+            陪玩
+          </span>
+        )}
       </span>
       {p.caption}
     </div>

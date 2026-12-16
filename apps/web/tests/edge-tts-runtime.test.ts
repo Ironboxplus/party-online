@@ -11,8 +11,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_AUDIO = path.resolve(__dirname, '../public/audio');
 
 describe('第一层离线预烘焙音频资产完整性', () => {
-  it('全部 102 条 AI 法官语音文件均已落盘且非空', () => {
-    expect(VOICE_CLIP_IDS.length).toBe(102);
+  it('全部 103 条 AI 法官语音文件均已落盘且非空', () => {
+    expect(VOICE_CLIP_IDS.length).toBe(103);
     expect(new Set(VOICE_CLIP_IDS).size).toBe(VOICE_CLIP_IDS.length);
     for (const id of VOICE_CLIP_IDS) {
       const p = path.join(PUBLIC_AUDIO, 'voice', `${id}.mp3`);

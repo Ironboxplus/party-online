@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { createAppServer } from './app.js';
 
 export * from './app.js';
+export * from './bots/index.js';
 export * from './config.js';
 export * from './platform/GamePlugin.js';
 export * from './platform/GamePluginRegistry.js';

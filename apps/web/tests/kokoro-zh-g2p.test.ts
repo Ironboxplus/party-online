@@ -6,6 +6,7 @@ describe('Kokoro-82M-v1.1-zh 普通话前端', () => {
   it('正确规范化整数（含 110..119）、小数、标点与含字母玩家昵称', () => {
     expect(normalizeZhForKokoro('第1天，大笔以2.5票出局！')).toBe('第一天, 大笔以二点五票出局!');
     expect(normalizeZhForKokoro('共115票')).toBe('共一百一十五票');
+    expect(normalizeZhForKokoro('007号扣除-5分')).toBe('零零七号扣除负五分');
     expect(normalizeZhForKokoro('老K指认林夕')).toContain('老凯指认林夕');
   });
 

@@ -1,3 +1,4 @@
+import type { BotDifficulty } from '@online/shared';
 import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import { browserSessionStorage } from './credentials';
 import { PlatformClient, resolveWsUrl, type PlatformState, type PluginEvent } from './platform-client';
@@ -10,6 +11,10 @@ export interface PlatformSocket extends PlatformState {
   readonly onPluginEvent: (fn: (e: PluginEvent) => void) => () => void;
   /** 发送房间公屏消息（内容为空时不发送，返回 null）。 */
   readonly sendRoomChat: (content: string) => string | null;
+  readonly inviteBot: (difficulty?: BotDifficulty) => string | null;
+  readonly fillBots: (difficulty?: BotDifficulty, targetCount?: number) => string | null;
+  readonly removeBot: (playerId: string) => string | null;
+  readonly clearBots: () => string | null;
 }
 
 function readInviteCode(search: string): string {
@@ -44,5 +49,9 @@ export function usePlatformSocket(): PlatformSocket {
     myPlayerId: state.session?.playerId ?? null,
     onPluginEvent: (fn) => client.onPluginEvent(fn),
     sendRoomChat: (content) => client.sendRoomChat(content),
+    inviteBot: (difficulty) => client.inviteBot(difficulty),
+    fillBots: (difficulty, targetCount) => client.fillBots(difficulty, targetCount),
+    removeBot: (playerId) => client.removeBot(playerId),
+    clearBots: () => client.clearBots(),
   };
 }
