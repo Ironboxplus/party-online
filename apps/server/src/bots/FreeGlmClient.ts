@@ -1,15 +1,17 @@
 /**
- * 智谱 BigModel 纯免费模型客户端（架构级零扣费硬锁 + 并发闸门 + 自动故障回退）。
+ * 免费大模型推理客户端（支持硅基流动免费 Qwen/Qwen3.5-4B 与智谱 BigModel 免费 -flash 双通道，架构级零扣费硬锁 + 并发闸门 + 自动故障回退）。
  *
  * 安全与防扣费保证：
- * - 严格白名单：仅允许调用官方文档标注 0 元免费的 `-flash` 系列模型，拒绝任何 `-air`/`-plus`/`-max` 模型；
+ * - 严格白名单：硅基流动仅允许免费 `Qwen/Qwen3.5-4B`，智谱仅允许 0 元免费 `-flash` 系列，拒绝一切收费模型；
  * - 绝不传递 `tools` / `web_search` 等任何可能产生工具调用费用的参数；
- * - 全局并发信号量（默认最多 2 个并发在途）+ 429 自动切换备选免费模型 + 严格超时，
- *   任何网络错误 / 未配 Key / 限流均静默返回 null，由各游戏驱动平滑回退本地启发式规则，绝不卡局；
+ * - 优先使用 `SILICONFLOW_API_KEY`（`Qwen/Qwen3.5-4B`，同时覆盖文本与多模态看图猜词），未配置时回退 `GLM_API_KEY`；
+ * - 全局并发信号量（默认最多 2 个并发在途）+ 严格超时，任何网络错误 / 未配 Key / 限流均静默返回 null，绝不卡局；
  * - 绝不在任何日志或错误中打印 API Key。
  */
 
 import type { BotDifficulty } from '@online/shared';
+
+export const FREE_SILICONFLOW_MODELS = ['Qwen/Qwen3.5-4B'] as const;
 
 export const FREE_GLM_TEXT_MODELS = [
   'glm-4-flash-250414',
@@ -20,17 +22,24 @@ export const FREE_GLM_TEXT_MODELS = [
 
 export const FREE_GLM_VISION_MODELS = ['glm-4v-flash', 'glm-4.6v-flash'] as const;
 
+export type FreeSiliconFlowModel = (typeof FREE_SILICONFLOW_MODELS)[number];
 export type FreeGlmTextModel = (typeof FREE_GLM_TEXT_MODELS)[number];
 export type FreeGlmVisionModel = (typeof FREE_GLM_VISION_MODELS)[number];
-export type FreeGlmModel = FreeGlmTextModel | FreeGlmVisionModel;
+export type FreeGlmModel = FreeSiliconFlowModel | FreeGlmTextModel | FreeGlmVisionModel;
+export type FreeLlmProvider = 'siliconflow' | 'glm';
 
-const ALL_FREE_MODELS = new Set<string>([...FREE_GLM_TEXT_MODELS, ...FREE_GLM_VISION_MODELS]);
+const ALL_FREE_MODELS = new Set<string>([
+  ...FREE_SILICONFLOW_MODELS,
+  ...FREE_GLM_TEXT_MODELS,
+  ...FREE_GLM_VISION_MODELS,
+]);
 
 export function isAllowedFreeGlmModel(model: string): model is FreeGlmModel {
   return ALL_FREE_MODELS.has(model);
 }
 
 export interface FreeGlmClientOptions {
+  readonly provider?: FreeLlmProvider;
   readonly apiKey?: string | null;
   readonly baseUrl?: string;
   readonly maxConcurrent?: number;
@@ -50,11 +59,17 @@ export interface VisionGuessRequest {
   readonly timeoutMs?: number;
 }
 
-const DEFAULT_BASE_URL = 'https://open.bigmodel.cn/api/paas/v4';
+const DEFAULT_SILICONFLOW_BASE_URL = 'https://api.siliconflow.cn/v1';
+const DEFAULT_GLM_BASE_URL = 'https://open.bigmodel.cn/api/paas/v4';
 
-/** 从模型输出中宽容提取 JSON 对象（兼容 ```json 代码块或前后杂文）。 */
+/** 剥离推理模型可能附带的 <think>...</think> 思考块。 */
+function stripThinkBlocks(raw: string): string {
+  return raw.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+}
+
+/** 从模型输出中宽容提取 JSON 对象（兼容 <think> 思考块、```json 代码块或前后杂文）。 */
 export function extractJsonObject(raw: string): Record<string, unknown> | null {
-  const trimmed = raw.trim();
+  const trimmed = stripThinkBlocks(raw);
   if (!trimmed) return null;
   const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
   const candidate = fenced?.[1]?.trim() ?? trimmed;
@@ -72,6 +87,7 @@ export function extractJsonObject(raw: string): Record<string, unknown> | null {
 }
 
 export class FreeGlmClient {
+  private readonly provider: FreeLlmProvider;
   private readonly apiKey: string | null;
   private readonly baseUrl: string;
   private readonly maxConcurrent: number;
@@ -80,11 +96,35 @@ export class FreeGlmClient {
   private readonly waiters: Array<() => void> = [];
 
   constructor(options: FreeGlmClientOptions = {}) {
-    const rawKey = (options.apiKey ?? process.env.GLM_API_KEY ?? '').trim();
-    this.apiKey = rawKey.length > 0 ? rawKey : null;
-    this.baseUrl = (options.baseUrl ?? process.env.GLM_BASE_URL ?? DEFAULT_BASE_URL).replace(/\/+$/, '');
+    const sfEnvKey = (process.env.SILICONFLOW_API_KEY ?? '').trim();
+    const glmEnvKey = (process.env.GLM_API_KEY ?? '').trim();
+
+    if (options.provider === 'siliconflow') {
+      this.provider = 'siliconflow';
+      const rawKey = (options.apiKey ?? sfEnvKey).trim();
+      this.apiKey = rawKey.length > 0 ? rawKey : null;
+      this.baseUrl = (options.baseUrl ?? process.env.SILICONFLOW_BASE_URL ?? DEFAULT_SILICONFLOW_BASE_URL).replace(/\/+$/, '');
+    } else if (options.provider === 'glm' || options.apiKey !== undefined) {
+      this.provider = 'glm';
+      const rawKey = (options.apiKey ?? glmEnvKey).trim();
+      this.apiKey = rawKey.length > 0 ? rawKey : null;
+      this.baseUrl = (options.baseUrl ?? process.env.GLM_BASE_URL ?? DEFAULT_GLM_BASE_URL).replace(/\/+$/, '');
+    } else if (sfEnvKey.length > 0) {
+      this.provider = 'siliconflow';
+      this.apiKey = sfEnvKey;
+      this.baseUrl = (options.baseUrl ?? process.env.SILICONFLOW_BASE_URL ?? DEFAULT_SILICONFLOW_BASE_URL).replace(/\/+$/, '');
+    } else {
+      this.provider = 'glm';
+      this.apiKey = glmEnvKey.length > 0 ? glmEnvKey : null;
+      this.baseUrl = (options.baseUrl ?? process.env.GLM_BASE_URL ?? DEFAULT_GLM_BASE_URL).replace(/\/+$/, '');
+    }
+
     this.maxConcurrent = Math.max(1, Math.min(4, Math.trunc(options.maxConcurrent ?? 2)));
     this.fetchImpl = options.fetchImpl ?? fetch;
+  }
+
+  getProvider(): FreeLlmProvider {
+    return this.provider;
   }
 
   isConfigured(): boolean {
@@ -112,7 +152,10 @@ export class FreeGlmClient {
     this.inFlight = Math.max(0, this.inFlight - 1);
   }
 
-  private modelsForDifficulty(difficulty: BotDifficulty): readonly FreeGlmTextModel[] {
+  private modelsForDifficulty(difficulty: BotDifficulty): readonly FreeGlmModel[] {
+    if (this.provider === 'siliconflow') {
+      return FREE_SILICONFLOW_MODELS;
+    }
     if (difficulty === 'master') {
       return ['glm-4.5-flash', 'glm-4-flash-250414', 'glm-4-flash'];
     }
@@ -125,26 +168,33 @@ export class FreeGlmClient {
   async completeJson(req: TextJsonRequest): Promise<Record<string, unknown> | null> {
     if (!this.apiKey) return null;
     const models = this.modelsForDifficulty(req.difficulty);
-    const timeoutMs = req.timeoutMs ?? (req.difficulty === 'master' ? 11_000 : 7_500);
-    const temperature = req.difficulty === 'rookie' ? 0.92 : req.difficulty === 'master' ? 0.55 : 0.72;
+    const timeoutMs = req.timeoutMs ?? (req.difficulty === 'master' ? 12_000 : 8_000);
+    const temperature = req.difficulty === 'rookie' ? 0.9 : req.difficulty === 'master' ? 0.6 : 0.72;
 
     const acquired = await this.acquireSlot();
     if (!acquired) return null;
     try {
       for (const model of models) {
         if (!isAllowedFreeGlmModel(model)) continue;
-        const isReasoning = model === 'glm-4.5-flash' || model === 'glm-4.7-flash';
         const body: Record<string, unknown> = {
           model,
           temperature,
-          max_tokens: isReasoning ? 520 : 220,
           messages: [
             { role: 'system', content: req.systemPrompt },
             { role: 'user', content: req.userPrompt },
           ],
         };
-        if (isReasoning && req.difficulty !== 'master') {
-          body.thinking = { type: 'disabled' };
+        if (this.provider === 'siliconflow') {
+          const wantThink = req.difficulty === 'master';
+          body.enable_thinking = wantThink;
+          if (wantThink) body.thinking_budget = 256;
+          body.max_tokens = wantThink ? 520 : 240;
+        } else {
+          const isReasoning = model === 'glm-4.5-flash' || model === 'glm-4.7-flash';
+          body.max_tokens = isReasoning ? 520 : 220;
+          if (isReasoning && req.difficulty !== 'master') {
+            body.thinking = { type: 'disabled' };
+          }
         }
         const content = await this.postChat(body, timeoutMs);
         if (!content) continue;
@@ -159,32 +209,36 @@ export class FreeGlmClient {
 
   async guessImage(req: VisionGuessRequest): Promise<string | null> {
     if (!this.apiKey) return null;
-    const timeoutMs = req.timeoutMs ?? 7_500;
+    const timeoutMs = req.timeoutMs ?? 8_000;
+    const visionModels: readonly FreeGlmModel[] =
+      this.provider === 'siliconflow' ? FREE_SILICONFLOW_MODELS : FREE_GLM_VISION_MODELS;
 
     const acquired = await this.acquireSlot();
     if (!acquired) return null;
     try {
-      for (const model of FREE_GLM_VISION_MODELS) {
+      for (const model of visionModels) {
         if (!isAllowedFreeGlmModel(model)) continue;
-        const content = await this.postChat(
-          {
-            model,
-            temperature: 0.4,
-            max_tokens: 48,
-            messages: [
-              {
-                role: 'user',
-                content: [
-                  { type: 'image_url', image_url: { url: req.pngDataUrl } },
-                  { type: 'text', text: req.prompt },
-                ],
-              },
-            ],
-          },
-          timeoutMs,
-        );
-        if (content && content.trim().length > 0) {
-          return content.trim();
+        const body: Record<string, unknown> = {
+          model,
+          temperature: 0.35,
+          max_tokens: 48,
+          messages: [
+            {
+              role: 'user',
+              content: [
+                { type: 'image_url', image_url: { url: req.pngDataUrl } },
+                { type: 'text', text: req.prompt },
+              ],
+            },
+          ],
+        };
+        if (this.provider === 'siliconflow') {
+          body.enable_thinking = false;
+        }
+        const content = await this.postChat(body, timeoutMs);
+        const cleaned = content ? stripThinkBlocks(content) : '';
+        if (cleaned.length > 0) {
+          return cleaned;
         }
       }
       return null;

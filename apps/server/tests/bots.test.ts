@@ -73,12 +73,39 @@ async function connectWs(url: string): Promise<{
 
 describe('免费 GLM 客户端与视觉光栅化', () => {
   it('严格执行免费模型白名单，拒绝一切收费模型名', () => {
+    expect(isAllowedFreeGlmModel('Qwen/Qwen3.5-4B')).toBe(true);
     expect(isAllowedFreeGlmModel('glm-4-flash-250414')).toBe(true);
     expect(isAllowedFreeGlmModel('glm-4.5-flash')).toBe(true);
     expect(isAllowedFreeGlmModel('glm-4v-flash')).toBe(true);
+    expect(isAllowedFreeGlmModel('Qwen/Qwen3-32B')).toBe(false);
+    expect(isAllowedFreeGlmModel('deepseek-ai/DeepSeek-V3')).toBe(false);
     expect(isAllowedFreeGlmModel('glm-4-plus')).toBe(false);
     expect(isAllowedFreeGlmModel('glm-4-air')).toBe(false);
     expect(isAllowedFreeGlmModel('gpt-4o')).toBe(false);
+  });
+
+  it('硅基流动通道仅请求免费 Qwen/Qwen3.5-4B，按难度控制 enable_thinking 并兼容 <think> 块', async () => {
+    const captured: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const mockFetch: typeof fetch = (async (url, init) => {
+      captured.push({ url: String(url), body: JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown> });
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: '<think>先想一下</think>{"thought":"稳住","decision":"speak","chat":"我觉得先看票型"}' } }] }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    const client = new FreeGlmClient({ provider: 'siliconflow', apiKey: 'sf-test', fetchImpl: mockFetch });
+    expect(client.getProvider()).toBe('siliconflow');
+    const rNormal = await client.completeJson({ difficulty: 'normal', systemPrompt: 's', userPrompt: 'u' });
+    expect(rNormal?.chat).toBe('我觉得先看票型');
+    expect(captured[0]!.url).toBe('https://api.siliconflow.cn/v1/chat/completions');
+    expect(captured[0]!.body.model).toBe('Qwen/Qwen3.5-4B');
+    expect(captured[0]!.body.enable_thinking).toBe(false);
+
+    await client.completeJson({ difficulty: 'master', systemPrompt: 's', userPrompt: 'u' });
+    expect(captured[1]!.body.model).toBe('Qwen/Qwen3.5-4B');
+    expect(captured[1]!.body.enable_thinking).toBe(true);
+    expect(captured[1]!.body.thinking_budget).toBe(256);
   });
 
   it('宽容提取 JSON 对象，且在无 Key 时静默返回 null 不抛错', async () => {
