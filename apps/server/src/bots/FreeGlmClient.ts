@@ -119,7 +119,8 @@ export class FreeGlmClient {
       this.baseUrl = (options.baseUrl ?? process.env.GLM_BASE_URL ?? DEFAULT_GLM_BASE_URL).replace(/\/+$/, '');
     }
 
-    this.maxConcurrent = Math.max(1, Math.min(4, Math.trunc(options.maxConcurrent ?? 2)));
+    const defaultConcurrent = this.provider === 'siliconflow' ? 3 : 2;
+    this.maxConcurrent = Math.max(1, Math.min(4, Math.trunc(options.maxConcurrent ?? defaultConcurrent)));
     this.fetchImpl = options.fetchImpl ?? fetch;
   }
 
@@ -168,7 +169,15 @@ export class FreeGlmClient {
   async completeJson(req: TextJsonRequest): Promise<Record<string, unknown> | null> {
     if (!this.apiKey) return null;
     const models = this.modelsForDifficulty(req.difficulty);
-    const timeoutMs = req.timeoutMs ?? (req.difficulty === 'master' ? 12_000 : 8_000);
+    const defaultTimeout =
+      this.provider === 'siliconflow'
+        ? req.difficulty === 'master'
+          ? 35_000
+          : 28_000
+        : req.difficulty === 'master'
+          ? 12_000
+          : 8_000;
+    const timeoutMs = req.timeoutMs ?? defaultTimeout;
     const temperature = req.difficulty === 'rookie' ? 0.9 : req.difficulty === 'master' ? 0.6 : 0.72;
 
     const acquired = await this.acquireSlot();
@@ -209,7 +218,7 @@ export class FreeGlmClient {
 
   async guessImage(req: VisionGuessRequest): Promise<string | null> {
     if (!this.apiKey) return null;
-    const timeoutMs = req.timeoutMs ?? 8_000;
+    const timeoutMs = req.timeoutMs ?? (this.provider === 'siliconflow' ? 28_000 : 8_000);
     const visionModels: readonly FreeGlmModel[] =
       this.provider === 'siliconflow' ? FREE_SILICONFLOW_MODELS : FREE_GLM_VISION_MODELS;
 
