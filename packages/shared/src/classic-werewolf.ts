@@ -273,6 +273,8 @@ export const CLASSIC_PHASES = [
   'DAY_DISCUSS',
   'DAY_VOTE',
   'PK_VOTE',
+  'VOTE_RESULT',
+  'LAST_WORDS',
   'GAME_OVER',
 ] as const;
 
@@ -288,6 +290,8 @@ export const CLASSIC_PHASE_LABELS: Record<ClassicPhase, string> = {
   DAY_DISCUSS: '自由发言',
   DAY_VOTE: '公投放逐',
   PK_VOTE: '平票 PK',
+  VOTE_RESULT: '公投结果',
+  LAST_WORDS: '发表遗言',
   GAME_OVER: '对局复盘',
 };
 
@@ -381,6 +385,8 @@ export interface ClassicWerewolfSnapshot {
   readonly dawnSummaryZh: string | null;
   readonly activeHunterPlayerId: string | null;
   readonly activeSheriffTransferPlayerId: string | null;
+  /** 正在发表遗言的被放逐玩家 ID（仅 LAST_WORDS 阶段非空）。 */
+  readonly lastWordsPlayerId: string | null;
   readonly readyToVotePlayerIds: readonly string[];
   readonly pkCandidateIds: readonly string[];
   readonly votedPlayerIds: readonly string[];
@@ -475,6 +481,10 @@ export const classicReadyToVotePayloadSchema = z.object({
 export const classicSubmitVotePayloadSchema = z.object({
   roundId: z.string().trim().min(1).max(128),
   targetPlayerId: z.string().trim().min(1).max(128).nullable(),
+});
+
+export const classicFinishLastWordsPayloadSchema = z.object({
+  roundId: z.string().trim().min(1).max(128),
 });
 
 export const classicReturnToLobbyPayloadSchema = z.object({

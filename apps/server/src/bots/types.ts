@@ -15,6 +15,7 @@ export interface BotRoomBridge {
   getPrivateSnapshot(roomCode: string, botPlayerId: string): GenericRoomSnapshot | null;
   getRoomBots(roomCode: string): readonly BotMemberInfo[];
   hasConnectedHuman(roomCode: string): boolean;
+  getRoundStartedAt(roomCode: string): number;
   executeBotGameCommand(
     roomCode: string,
     botPlayerId: string,

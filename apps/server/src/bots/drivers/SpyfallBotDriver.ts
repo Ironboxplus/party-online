@@ -5,6 +5,7 @@ import {
   RoomActionLedger,
   buildReactiveSystemPrompt,
   formatRecentChat,
+  isBotMember,
   parseReactiveDecision,
   personaHeaderZh,
   pickRandom,
@@ -36,7 +37,9 @@ export class SpyfallBotDriver implements GameBotDriver {
     if (g.phase === 'DISCUSSING') {
       const openKey = `open:${g.roundId}:${ctx.bot.playerId}`;
       if (this.ledger.claim(ctx.roomCode, openKey)) {
-        ctx.schedule(ctx.roomCode, openKey, randInt(2400, 7200), () => this.handleDiscussOrReact(ctx, g.roundId!, null));
+        ctx.schedule(ctx.roomCode, openKey, this.gate.openingDelayMs(ctx.snapshot, ctx.bot.playerId), () =>
+          this.handleDiscussOrReact(ctx, g.roundId!, null),
+        );
       }
       return;
     }
@@ -50,7 +53,11 @@ export class SpyfallBotDriver implements GameBotDriver {
         !alreadyVoted &&
         this.ledger.claim(ctx.roomCode, `accvote:${phaseKey}:${ctx.bot.playerId}`)
       ) {
-        ctx.schedule(ctx.roomCode, `accvote:${ctx.bot.playerId}`, randInt(1200, 3000), () =>
+        const accusedIsHuman = !isBotMember(ctx.snapshot, acc.targetPlayerId);
+        const delay = accusedIsHuman
+          ? this.gate.actionDelayMs(ctx.snapshot, ctx.bot.playerId, 10000, 14000, 1200)
+          : this.gate.actionDelayMs(ctx.snapshot, ctx.bot.playerId, 4400, 7200, 1100);
+        ctx.schedule(ctx.roomCode, `accvote:${ctx.bot.playerId}`, delay, () =>
           this.handleAccusationVote(ctx, g.roundId!),
         );
       }
@@ -59,8 +66,11 @@ export class SpyfallBotDriver implements GameBotDriver {
 
     if (g.phase === 'FINAL_VOTE' && !g.myFinalVoteTargetId) {
       if (this.ledger.claim(ctx.roomCode, `final:${g.roundId}:${ctx.bot.playerId}`)) {
-        ctx.schedule(ctx.roomCode, `final:${ctx.bot.playerId}`, randInt(1500, 3800), () =>
-          this.handleFinalVote(ctx, g.roundId!),
+        ctx.schedule(
+          ctx.roomCode,
+          `final:${ctx.bot.playerId}`,
+          this.gate.actionDelayMs(ctx.snapshot, ctx.bot.playerId, 4800, 8000, 1300),
+          () => this.handleFinalVote(ctx, g.roundId!),
         );
       }
       return;
@@ -68,7 +78,7 @@ export class SpyfallBotDriver implements GameBotDriver {
 
     if (g.phase === 'SPY_LAST_GUESS' && g.myRole === 'SPY') {
       if (this.ledger.claim(ctx.roomCode, `guess:${g.roundId}:${ctx.bot.playerId}`)) {
-        ctx.schedule(ctx.roomCode, `guess:${ctx.bot.playerId}`, randInt(1800, 3800), () =>
+        ctx.schedule(ctx.roomCode, `guess:${ctx.bot.playerId}`, randInt(5200, 8400), () =>
           this.handleSpyLastGuess(ctx, g.roundId!),
         );
       }
@@ -85,7 +95,7 @@ export class SpyfallBotDriver implements GameBotDriver {
     const check = this.gate.shouldTriggerOnChat(ctx.roomCode, phaseKey, ctx.snapshot, ctx.bot, message);
     if (!check.trigger) return;
 
-    const delay = check.mentionedMe ? randInt(900, 1800) : randInt(1500, 3400);
+    const delay = this.gate.reactionDelayMs(ctx.snapshot, ctx.bot.playerId, check.mentionedMe);
     const key = `react:${ctx.bot.playerId}`;
     if (check.isHumanSpeaker) {
       ctx.schedule(ctx.roomCode, key, delay, () => this.handleDiscussOrReact(ctx, g.roundId!, message));
@@ -117,6 +127,13 @@ export class SpyfallBotDriver implements GameBotDriver {
           ? '可投票或改投 targetNickname'
           : '无额外选项';
 
+    const accKey = g.activeAccusation
+      ? `${g.activeAccusation.accuserPlayerId}:${g.activeAccusation.targetPlayerId}:${g.activeAccusation.endsAt}`
+      : '';
+    const phaseKey = `${g.roundId}:${g.phase}:${accKey}`;
+    const roundStart = ctx.bridge.getRoundStartedAt(ctx.roomCode);
+    const ownHint = this.gate.formatOwnSpokenHint(ctx.roomCode, phaseKey, ctx.bot.playerId);
+
     const res = await ctx.llm.completeJson({
       difficulty: ctx.bot.difficulty,
       systemPrompt: buildReactiveSystemPrompt(
@@ -126,7 +143,7 @@ export class SpyfallBotDriver implements GameBotDriver {
         ',"accuseNickname":null或"指认昵称","targetNickname":null或"终局投票昵称"',
       ),
       userPrompt:
-        `阶段：${g.phase}，其他玩家：${others.map((m) => m.nickname).join('、')}。\n公屏：\n${formatRecentChat(snap!, 12)}\n` +
+        `阶段：${g.phase}，其他玩家：${others.map((m) => m.nickname).join('、')}。\n公屏：\n${formatRecentChat(snap!, 12, roundStart)}${ownHint}\n` +
         (triggerMsg
           ? `刚刚「${triggerMsg.nickname}」说：“${triggerMsg.content}”。请自主决定回答、反问、发起指认或沉默观察。`
           : '刚进入审讯，请挑一位玩家问一个巧妙的问题，或选择先沉默听别人说。'),
@@ -137,17 +154,30 @@ export class SpyfallBotDriver implements GameBotDriver {
     const ag = afterSnap ? asSpyfall(afterSnap.game) : null;
     if (!ag || ag.roundId !== roundId || (ag.phase !== 'DISCUSSING' && ag.phase !== 'ACCUSING' && ag.phase !== 'FINAL_VOTE')) return;
 
+    const mentionedMe = Boolean(triggerMsg?.content.includes(ctx.bot.nickname));
+    const isHumanTriggered = Boolean(triggerMsg && !isBotMember(afterSnap!, triggerMsg.playerId));
     const phaseZh = ag.phase === 'DISCUSSING' ? '自由审讯' : ag.phase === 'ACCUSING' ? '指认表决' : '终局指认';
     if (!parsed) {
       if (!triggerMsg) {
         const who = pickRandom(others)?.nickname ?? '大家';
-        ctx.bridge.executeBotChat(ctx.roomCode, ctx.bot.playerId, `${who}，你平时来这儿一般待多久呀？`);
+        const line = `${who}，你平时来这儿一般待多久呀？`;
+        if (this.gate.tryConsumeSpeech(ctx.roomCode, phaseKey, afterSnap!, ctx.bot.playerId, line, { minSentAt: roundStart })) {
+          ctx.bridge.executeBotChat(ctx.roomCode, ctx.bot.playerId, line);
+        }
       }
       return;
     }
     if (parsed.thought) ctx.bridge.recordBotThought(ctx.roomCode, ctx.bot.playerId, phaseZh, parsed.thought);
     if ((parsed.decision === 'speak' || parsed.decision === 'speak_and_act') && parsed.chat) {
-      ctx.bridge.executeBotChat(ctx.roomCode, ctx.bot.playerId, parsed.chat);
+      if (
+        this.gate.tryConsumeSpeech(ctx.roomCode, phaseKey, afterSnap!, ctx.bot.playerId, parsed.chat, {
+          mentionedMe,
+          isHumanTriggered,
+          minSentAt: roundStart,
+        })
+      ) {
+        ctx.bridge.executeBotChat(ctx.roomCode, ctx.bot.playerId, parsed.chat);
+      }
     }
     if (parsed.decision === 'act' || parsed.decision === 'speak_and_act') {
       if (ag.phase === 'DISCUSSING' && !ag.myAccusationUsed && res?.accuseNickname) {
@@ -169,10 +199,11 @@ export class SpyfallBotDriver implements GameBotDriver {
     const g = snap ? asSpyfall(snap.game) : null;
     if (!g || g.roundId !== roundId || g.phase !== 'ACCUSING' || !g.activeAccusation) return;
     const acc = g.activeAccusation;
+    const roundStart = ctx.bridge.getRoundStartedAt(ctx.roomCode);
     const res = await ctx.llm.completeJson({
       difficulty: ctx.bot.difficulty,
       systemPrompt: `${personaHeaderZh(ctx.bot)} 「${acc.accuserNickname}」指认「${acc.targetNickname}」是间谍，你是否赞成？只输出 JSON：{"thought":"理由","agree":true或false}`,
-      userPrompt: `我的身份：${g.myRole}。公屏：\n${formatRecentChat(snap!, 10)}`,
+      userPrompt: `我的身份：${g.myRole}。公屏：\n${formatRecentChat(snap!, 10, roundStart)}`,
     });
     if (typeof res?.thought === 'string') ctx.bridge.recordBotThought(ctx.roomCode, ctx.bot.playerId, '指认表决', res.thought);
     const agree = typeof res?.agree === 'boolean' ? res.agree : g.myRole === 'SPY' ? true : Math.random() < 0.5;
@@ -186,10 +217,11 @@ export class SpyfallBotDriver implements GameBotDriver {
     const others = shuffleCopy(snap!.room.members.filter((m) => m.playerId !== ctx.bot.playerId));
     if (others.length === 0) return;
 
+    const roundStart = ctx.bridge.getRoundStartedAt(ctx.roomCode);
     const res = await ctx.llm.completeJson({
       difficulty: ctx.bot.difficulty,
       systemPrompt: `${personaHeaderZh(ctx.bot)} 谁是间谍终局投票，请选择你认为最像间谍的人。只输出 JSON：{"thought":"理由","targetNickname":"昵称"}`,
-      userPrompt: `我的身份：${g.myRole}。候选人：${others.map((m) => m.nickname).join('、')}。\n公屏：\n${formatRecentChat(snap!, 12)}`,
+      userPrompt: `我的身份：${g.myRole}。候选人：${others.map((m) => m.nickname).join('、')}。\n公屏：\n${formatRecentChat(snap!, 12, roundStart)}`,
     });
     if (typeof res?.thought === 'string') ctx.bridge.recordBotThought(ctx.roomCode, ctx.bot.playerId, '终局指认', res.thought);
     const tid = resolvePlayerId(res?.targetNickname, others) ?? pickRandom(others)!.playerId;
@@ -201,10 +233,11 @@ export class SpyfallBotDriver implements GameBotDriver {
     const g = snap ? asSpyfall(snap.game) : null;
     if (!g || g.roundId !== roundId || g.phase !== 'SPY_LAST_GUESS' || g.myRole !== 'SPY') return;
     const locs = shuffleCopy(g.candidateLocations);
+    const roundStart = ctx.bridge.getRoundStartedAt(ctx.roomCode);
     const res = await ctx.llm.completeJson({
       difficulty: ctx.bot.difficulty,
       systemPrompt: `${personaHeaderZh(ctx.bot)} 你是间谍，请根据公屏对话猜出真实地点进行反杀！只输出 JSON：{"thought":"推理","locationName":"地点中文名"}`,
-      userPrompt: `候选地点：${locs.map((l) => l.nameZh).join('、')}。\n公屏：\n${formatRecentChat(snap!, 16)}`,
+      userPrompt: `候选地点：${locs.map((l) => l.nameZh).join('、')}。\n公屏：\n${formatRecentChat(snap!, 16, roundStart)}`,
     });
     if (typeof res?.thought === 'string') ctx.bridge.recordBotThought(ctx.roomCode, ctx.bot.playerId, '间谍反猜', res.thought);
     const name = typeof res?.locationName === 'string' ? res.locationName.trim() : '';

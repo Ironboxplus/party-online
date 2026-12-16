@@ -76,6 +76,17 @@ export function classicBeats(prev: ClassicWerewolfSnapshot, next: ClassicWerewol
     }
   }
 
+  if (!newRound && prev.phase === 'SHERIFF_ELECTION' && next.phase !== 'SHERIFF_ELECTION' && !prev.sheriffPlayerId && next.sheriffPlayerId) {
+    const sheriffName = nameOf(next, next.sheriffPlayerId);
+    if (sheriffName) {
+      beats.push({
+        cue: 'ui_confirm',
+        impact: { tone: 'gold' },
+        pop: { text: `${sheriffName} 当选警长`, tone: 'gold' },
+      });
+    }
+  }
+
   if (phaseChanged) {
     switch (next.phase) {
       case 'NIGHT':
@@ -145,6 +156,27 @@ export function classicBeats(prev: ClassicWerewolfSnapshot, next: ClassicWerewol
           interrupt: true,
           cue: 'vote_lock',
           banner: { theme: 'vote', title: '平票对决', subtitle: '只能在平票玩家之间投票' },
+        });
+        break;
+      }
+      case 'VOTE_RESULT': {
+        const summary = next.lastVoteSummaryZh ? presentServerText(next.lastVoteSummaryZh) : '公投结果已揭晓';
+        // 若上一条已由 lastVoteSummaryZh 触发了播报，则仅补全剧场公示横幅，避免重复播报同一句
+        const alreadySpoke = !newRound && Boolean(next.lastVoteSummaryZh && next.lastVoteSummaryZh !== prev.lastVoteSummaryZh);
+        beats.push({
+          ...(alreadySpoke ? {} : { speak: summary, clips: ['cw_vote_result'] as const, dynamic: true, interrupt: true, cue: 'vote_lock' as const }),
+          banner: { theme: 'vote', title: '公投结果', subtitle: summary },
+        });
+        break;
+      }
+      case 'LAST_WORDS': {
+        const speaker = nameOf(next, next.lastWordsPlayerId) || '被放逐玩家';
+        beats.push({
+          speak: `请${speaker}发表遗言`,
+          dynamic: true,
+          interrupt: true,
+          cue: 'ui_confirm',
+          banner: { theme: 'vote', title: '遗言环节', subtitle: `请 ${speaker} 发表遗言` },
         });
         break;
       }

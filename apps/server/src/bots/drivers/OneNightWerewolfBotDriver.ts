@@ -6,6 +6,7 @@ import {
   buildReactiveSystemPrompt,
   formatRecentChat,
   hasHumanReady,
+  isBotMember,
   parseReactiveDecision,
   personaHeaderZh,
   pickRandom,
@@ -36,7 +37,7 @@ export class OneNightWerewolfBotDriver implements GameBotDriver {
       const k = `night:${phaseKey}:${ctx.bot.playerId}`;
       if (this.mark(ctx.roomCode, k)) {
         const phaseId = g.currentNightPhaseId;
-        ctx.schedule(ctx.roomCode, k, randInt(1000, 2600), () => this.performNightAction(ctx, g.roundId!, phaseId));
+        ctx.schedule(ctx.roomCode, k, randInt(3200, 5600), () => this.performNightAction(ctx, g.roundId!, phaseId));
       }
       return;
     }
@@ -44,12 +45,14 @@ export class OneNightWerewolfBotDriver implements GameBotDriver {
     if (g.phase === 'DAY') {
       const openKey = `day:${g.roundId}:${ctx.bot.playerId}`;
       if (this.mark(ctx.roomCode, openKey)) {
-        ctx.schedule(ctx.roomCode, openKey, randInt(2000, 6500), () => this.handleDiscussOrReact(ctx, g.roundId!, null));
+        ctx.schedule(ctx.roomCode, openKey, this.gate.openingDelayMs(ctx.snapshot, ctx.bot.playerId), () =>
+          this.handleDiscussOrReact(ctx, g.roundId!, null),
+        );
       }
       if (hasHumanReady(ctx.snapshot, g.readyToVotePlayerIds) && !g.readyToVotePlayerIds.includes(ctx.bot.playerId)) {
         const rtvKey = `rtv:${g.roundId}:${ctx.bot.playerId}`;
         if (this.mark(ctx.roomCode, rtvKey)) {
-          ctx.schedule(ctx.roomCode, rtvKey, randInt(900, 2200), () => {
+          ctx.schedule(ctx.roomCode, rtvKey, this.gate.actionDelayMs(ctx.snapshot, ctx.bot.playerId, 1800, 3400, 500), () => {
             ctx.bridge.executeBotGameCommand(ctx.roomCode, ctx.bot.playerId, 'ready_to_vote', {
               roundId: g.roundId,
               ready: true,
@@ -63,7 +66,9 @@ export class OneNightWerewolfBotDriver implements GameBotDriver {
     if (g.phase === 'VOTING') {
       const k = `vote:${g.roundId}:${ctx.bot.playerId}`;
       if (!g.myVoteTargetSeatId && this.mark(ctx.roomCode, k)) {
-        ctx.schedule(ctx.roomCode, k, randInt(1400, 3800), () => this.handleVote(ctx, g.roundId!));
+        ctx.schedule(ctx.roomCode, k, this.gate.actionDelayMs(ctx.snapshot, ctx.bot.playerId, 5000, 8200, 1400), () =>
+          this.handleVote(ctx, g.roundId!),
+        );
       }
     }
   }
@@ -74,7 +79,7 @@ export class OneNightWerewolfBotDriver implements GameBotDriver {
     const phaseKey = `${g.roundId}:${g.phase}:`;
     const check = this.gate.shouldTriggerOnChat(ctx.roomCode, phaseKey, ctx.snapshot, ctx.bot, message);
     if (!check.trigger) return;
-    const delay = check.mentionedMe ? randInt(900, 1800) : randInt(1400, 3400);
+    const delay = this.gate.reactionDelayMs(ctx.snapshot, ctx.bot.playerId, check.mentionedMe);
     const key = `react:${ctx.bot.playerId}`;
     if (check.isHumanSpeaker) {
       ctx.schedule(ctx.roomCode, key, delay, () => this.handleDiscussOrReact(ctx, g.roundId!, message));
@@ -154,6 +159,9 @@ export class OneNightWerewolfBotDriver implements GameBotDriver {
     const knowledge = g.myPrivateKnowledge.map((k) => k.summaryZh).join('；') || '无额外夜晚情报';
     const canVote = g.phase === 'VOTING';
 
+    const phaseKey = `${g.roundId}:${g.phase}:`;
+    const roundStart = ctx.bridge.getRoundStartedAt(ctx.roomCode);
+    const ownHint = this.gate.formatOwnSpokenHint(ctx.roomCode, phaseKey, ctx.bot.playerId);
     const res = await ctx.llm.completeJson({
       difficulty: ctx.bot.difficulty,
       systemPrompt: buildReactiveSystemPrompt(
@@ -163,7 +171,7 @@ export class OneNightWerewolfBotDriver implements GameBotDriver {
         ',"targetNickname":null或"目标昵称"',
       ),
       userPrompt:
-        `阶段：${g.phase}。我的初始角色：${g.myInitialRole ?? '未知'}。夜晚记录：${knowledge}。其他玩家：${shuffleCopy(others).map((s) => s.occupantNickname ?? '').join('、')}。\n公屏：\n${formatRecentChat(snap!, 10)}\n` +
+        `阶段：${g.phase}。我的初始角色：${g.myInitialRole ?? '未知'}。夜晚记录：${knowledge}。其他玩家：${shuffleCopy(others).map((s) => s.occupantNickname ?? '').join('、')}。\n公屏：\n${formatRecentChat(snap!, 10, roundStart)}${ownHint}\n` +
         (triggerMsg ? `刚刚「${triggerMsg.nickname}」说：“${triggerMsg.content}”。请决定你的反应。` : '天亮了，请报出你的声明或试探别人。'),
     });
 
@@ -172,9 +180,15 @@ export class OneNightWerewolfBotDriver implements GameBotDriver {
     const ag = afterSnap ? asOnw(afterSnap.game) : null;
     if (!ag || ag.roundId !== roundId || ag.phase !== g.phase) return;
 
+    const mentionedMe = Boolean(triggerMsg?.content.includes(ctx.bot.nickname));
+    const isHumanTriggered = Boolean(triggerMsg && !isBotMember(afterSnap!, triggerMsg.playerId));
+
     if (!parsed) {
       if (!triggerMsg) {
-        ctx.bridge.executeBotChat(ctx.roomCode, ctx.bot.playerId, '我先听听大家报什么身份。');
+        const line = '我先听听大家报什么身份。';
+        if (this.gate.tryConsumeSpeech(ctx.roomCode, phaseKey, afterSnap!, ctx.bot.playerId, line, { minSentAt: roundStart })) {
+          ctx.bridge.executeBotChat(ctx.roomCode, ctx.bot.playerId, line);
+        }
       }
       return;
     }
@@ -182,7 +196,15 @@ export class OneNightWerewolfBotDriver implements GameBotDriver {
       ctx.bridge.recordBotThought(ctx.roomCode, ctx.bot.playerId, ag.phase === 'VOTING' ? '投票阶段' : '白天讨论', parsed.thought);
     }
     if ((parsed.decision === 'speak' || parsed.decision === 'speak_and_act') && parsed.chat) {
-      ctx.bridge.executeBotChat(ctx.roomCode, ctx.bot.playerId, parsed.chat);
+      if (
+        this.gate.tryConsumeSpeech(ctx.roomCode, phaseKey, afterSnap!, ctx.bot.playerId, parsed.chat, {
+          mentionedMe,
+          isHumanTriggered,
+          minSentAt: roundStart,
+        })
+      ) {
+        ctx.bridge.executeBotChat(ctx.roomCode, ctx.bot.playerId, parsed.chat);
+      }
     }
     if ((parsed.decision === 'act' || parsed.decision === 'speak_and_act') && ag.phase === 'VOTING' && !ag.myVoteTargetSeatId) {
       const targetName = typeof res?.targetNickname === 'string' ? res.targetNickname.trim() : '';
@@ -203,11 +225,12 @@ export class OneNightWerewolfBotDriver implements GameBotDriver {
     const others = g.seats.filter((s) => !s.isCenter && s.occupantPlayerId !== ctx.bot.playerId);
     if (others.length === 0) return;
 
+    const roundStart = ctx.bridge.getRoundStartedAt(ctx.roomCode);
     const knowledge = g.myPrivateKnowledge.map((k) => k.summaryZh).join('；') || '无额外夜晚情报';
     const res = await ctx.llm.completeJson({
       difficulty: ctx.bot.difficulty,
       systemPrompt: `${personaHeaderZh(ctx.bot)} 一夜狼人杀进入投票，请选择要投出的玩家。只输出 JSON：{"thought":"理由","targetNickname":"昵称"}`,
-      userPrompt: `我的初始角色：${g.myInitialRole}。夜晚情报：${knowledge}。可选目标：${shuffleCopy(others).map((s) => s.occupantNickname ?? '').join('、')}。\n公屏：\n${formatRecentChat(snap!, 10)}`,
+      userPrompt: `我的初始角色：${g.myInitialRole}。夜晚情报：${knowledge}。可选目标：${shuffleCopy(others).map((s) => s.occupantNickname ?? '').join('、')}。\n公屏：\n${formatRecentChat(snap!, 10, roundStart)}`,
     });
     const afterSnap = ctx.bridge.getPrivateSnapshot(ctx.roomCode, ctx.bot.playerId);
     const ag = afterSnap ? asOnw(afterSnap.game) : null;

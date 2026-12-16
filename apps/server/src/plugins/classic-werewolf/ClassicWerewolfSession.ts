@@ -50,18 +50,24 @@ export interface ClassicWerewolfTimingConfig {
   readonly dayDiscussDurationMs: number;
   readonly dayVoteDurationMs: number;
   readonly pkVoteDurationMs: number;
+  /** 公投结算结果公示缓冲时长（避免投票一完成就 0ms 切入黑夜，让玩家看清票型与放逐结果）。 */
+  readonly voteResultDurationMs: number;
+  /** 公投放逐后的遗言环节时长（ms，默认 45 秒，出局者可提前点击「结束遗言」推进）。 */
+  readonly lastWordsDurationMs: number;
 }
 
 export const DEFAULT_CLASSIC_WEREWOLF_TIMING: ClassicWerewolfTimingConfig = {
   nightStepDurationMs: 35_000,
   sheriffSignupDurationMs: 30_000,
   sheriffVoteDurationMs: 45_000,
-  dawnDurationMs: 4_500,
+  dawnDurationMs: 5_500,
   hunterShootDurationMs: 30_000,
   sheriffTransferDurationMs: 30_000,
   dayDiscussDurationMs: 300_000,
   dayVoteDurationMs: 60_000,
   pkVoteDurationMs: 60_000,
+  voteResultDurationMs: 5_500,
+  lastWordsDurationMs: 45_000,
 };
 
 export interface ClassicWerewolfSessionOptions {
@@ -110,6 +116,7 @@ interface ClassicRoundState {
   tonightGuardTargetId: string | null;
   guardActedTonight: boolean;
   seerActedTonight: boolean;
+  nightStepOneGraceScheduled: boolean;
   readonly seerChecks: ClassicSeerCheckRecord[];
   witchHasAntidote: boolean;
   witchHasPoison: boolean;
@@ -129,6 +136,7 @@ interface ClassicRoundState {
   // 死后中断队列（猎人开枪 / 警徽移交）
   readonly pendingHunterIds: string[];
   pendingSheriffTransferFromId: string | null;
+  lastWordsPlayerId: string | null;
   nextPhaseAfterInterrupts: 'DAY_DISCUSS' | 'NIGHT';
 
   // 白天讨论、投票与 PK
@@ -181,9 +189,23 @@ export class ClassicWerewolfSession {
     options: ClassicWerewolfSessionOptions = {},
   ) {
     this.host = host;
-    this.timing = {
+    const merged = {
       ...DEFAULT_CLASSIC_WEREWOLF_TIMING,
       ...options.timing,
+    };
+    this.timing = {
+      ...merged,
+      // 单测注入短 dawnDurationMs 且未显式传 voteResultDurationMs / lastWordsDurationMs 时自动缩短/跳过，保持单测快速稳定
+      voteResultDurationMs:
+        options.timing?.voteResultDurationMs ??
+        (options.timing?.dawnDurationMs !== undefined
+          ? Math.min(DEFAULT_CLASSIC_WEREWOLF_TIMING.voteResultDurationMs, options.timing.dawnDurationMs)
+          : DEFAULT_CLASSIC_WEREWOLF_TIMING.voteResultDurationMs),
+      lastWordsDurationMs:
+        options.timing?.lastWordsDurationMs ??
+        (options.timing?.dawnDurationMs !== undefined && options.timing.dawnDurationMs < 500
+          ? 0
+          : DEFAULT_CLASSIC_WEREWOLF_TIMING.lastWordsDurationMs),
     };
     this.rng = options.rng ?? Math.random;
     this.fixedDealProvider = options.fixedDealProvider;
@@ -240,6 +262,14 @@ export class ClassicWerewolfSession {
       });
     }
     const p = state.players.get(playerId);
+    // 遗言环节：允许刚被放逐的玩家开麦与公屏发遗言，遗言结束即恢复亡灵禁言
+    if (state.phase === 'LAST_WORDS' && state.lastWordsPlayerId === playerId) {
+      return createMediaPolicy({
+        canPublishAudio: true,
+        canSubscribe: true,
+        reason: 'OPEN_MIC',
+      });
+    }
     if (!p || !p.alive) {
       return createMediaPolicy({
         canPublishAudio: false,
@@ -377,6 +407,7 @@ export class ClassicWerewolfSession {
       tonightGuardTargetId: null,
       guardActedTonight: false,
       seerActedTonight: false,
+      nightStepOneGraceScheduled: false,
       seerChecks: [],
       witchHasAntidote: effectiveDeck.includes('WITCH'),
       witchHasPoison: effectiveDeck.includes('WITCH'),
@@ -392,6 +423,7 @@ export class ClassicWerewolfSession {
       dawnSummaryZh: null,
       pendingHunterIds: [],
       pendingSheriffTransferFromId: null,
+      lastWordsPlayerId: null,
       nextPhaseAfterInterrupts: 'DAY_DISCUSS',
       readyToVotePlayerIds: new Set(),
       votes: new Map(),
@@ -424,6 +456,7 @@ export class ClassicWerewolfSession {
     state.tonightGuardTargetId = null;
     state.guardActedTonight = false;
     state.seerActedTonight = false;
+    state.nightStepOneGraceScheduled = false;
     state.witchActedTonight = false;
     state.tonightWitchSaved = false;
     state.tonightWitchPoisonTargetId = null;
@@ -708,8 +741,18 @@ export class ClassicWerewolfSession {
     const seerDone = !aliveSeer || state.seerActedTonight;
 
     if (allWolvesVoted && guardDone && seerDone) {
+      if (state.nightStepOneGraceScheduled) return;
+      state.nightStepOneGraceScheduled = true;
       this.clearTimer();
-      this.finishNightStepOne();
+      // 给预言家与守卫留出至多 2.5 秒阅读验人/守护结果缓冲（绝不超出原阶段截止时间，且狼人反复改刀不可无限续期）；单测注入短 dawnDurationMs 时 0ms 立即推进
+      const now = Date.now();
+      const remainingMs = state.phaseEndsAt !== null ? Math.max(0, state.phaseEndsAt - now) : 2_500;
+      const stepGraceMs = this.timing.dawnDurationMs < 500 ? 0 : Math.min(2_500, remainingMs);
+      if (stepGraceMs <= 0) {
+        this.finishNightStepOne();
+      } else {
+        this.scheduleTimer(stepGraceMs, () => this.finishNightStepOne());
+      }
     }
   }
 
@@ -1496,10 +1539,10 @@ export class ClassicWerewolfSession {
       (p) => !tiedCandidateIds.includes(p.playerId),
     );
     if (eligibleVoters.length === 0) {
-      const msg = '全员平票无法 PK，本日平安无人出局，进入黑夜。';
+      const msg = '全员平票无法 PK，本日平安无人出局，即将进入黑夜。';
       state.lastVoteSummaryZh = msg;
       this.pushTimeline(state, msg);
-      this.enterNight(state.dayNumber + 1);
+      this.enterVoteResultPause(() => this.enterNight(state.dayNumber + 1));
       return;
     }
 
@@ -1641,22 +1684,26 @@ export class ClassicWerewolfSession {
     }
 
     if (maxHalf === 0) {
-      const msg = `第 ${state.dayNumber} 天全员弃票，无人被放逐，直接进入黑夜。`;
+      const msg = `第 ${state.dayNumber} 天全员弃票，无人被放逐，即将进入黑夜。`;
       state.lastVoteSummaryZh = msg;
       this.pushTimeline(state, msg);
-      this.enterNight(state.dayNumber + 1);
+      this.enterVoteResultPause(() => this.enterNight(state.dayNumber + 1));
       return;
     }
 
     if (topIds.length > 1) {
       if (!isPk) {
-        this.enterPkVote(topIds);
+        const pkNames = topIds.map((id) => `「${this.memberNickname(id)}」`).join('、');
+        const tieMsg = `第 ${state.dayNumber} 天公投平票！${pkNames}并列最高票，即将进入 PK 投票。`;
+        state.lastVoteSummaryZh = tieMsg;
+        this.pushTimeline(state, tieMsg);
+        this.enterVoteResultPause(() => this.enterPkVote(topIds));
         return;
       }
       const msg = `第 ${state.dayNumber} 天 PK 再次平票，本日无人出局，平安进入黑夜。`;
       state.lastVoteSummaryZh = msg;
       this.pushTimeline(state, msg);
-      this.enterNight(state.dayNumber + 1);
+      this.enterVoteResultPause(() => this.enterNight(state.dayNumber + 1));
       return;
     }
 
@@ -1682,7 +1729,102 @@ export class ClassicWerewolfSession {
     state.nextPhaseAfterInterrupts = 'NIGHT';
 
     this.host.syncMemberMediaPolicies();
+    // 若放逐后已满足胜负条件且无猎人开枪中断，直接进入终局复盘；否则先公示结果再进入遗言环节
+    if (state.pendingHunterIds.length === 0 && this.evaluateWinCondition(state) !== null) {
+      this.processDeathInterruptsOrContinue();
+      return;
+    }
+    this.enterVoteResultPause(() => this.enterLastWords(exiledId));
+  }
+
+  /** 公投放逐后的遗言环节：为被放逐者临时开放麦与公屏聊天发表遗言（其他亡灵仍保持禁言），可随时提前结束。 */
+  private enterLastWords(exiledPlayerId: string): void {
+    const state = this.roundState;
+    if (this.destroyed || !state) return;
+
+    const duration = Math.max(0, this.timing.lastWordsDurationMs);
+    if (duration === 0) {
+      state.lastWordsPlayerId = null;
+      this.processDeathInterruptsOrContinue();
+      return;
+    }
+
+    this.clearTimer();
+    const now = Date.now();
+    const endsAt = now + duration;
+    state.phase = 'LAST_WORDS';
+    state.lastWordsPlayerId = exiledPlayerId;
+    state.phaseStartedAt = now;
+    state.phaseEndsAt = endsAt;
+
+    this.host.syncMemberMediaPolicies();
+    this.host.broadcastPublicPhaseChanged({
+      roundId: state.roundId,
+      phase: 'LAST_WORDS',
+      phaseStartedAt: now,
+      phaseEndsAt: endsAt,
+    });
+    this.host.broadcastSnapshots();
+
+    this.scheduleTimer(duration, () => {
+      if (this.roundState?.phase === 'LAST_WORDS') {
+        this.roundState.lastWordsPlayerId = null;
+        this.host.syncMemberMediaPolicies();
+        this.processDeathInterruptsOrContinue();
+      }
+    });
+  }
+
+  finishLastWords(playerId: string, roundId: string): GamePluginCommandOutcome {
+    const state = this.roundState;
+    if (!state || state.phase !== 'LAST_WORDS') {
+      return { ok: false, code: 'INVALID_PHASE', messageZh: ERROR_MESSAGES.INVALID_PHASE };
+    }
+    if (state.roundId !== roundId) {
+      return { ok: false, code: 'STALE_ROUND', messageZh: ERROR_MESSAGES.STALE_ROUND };
+    }
+    if (state.lastWordsPlayerId !== playerId) {
+      return { ok: false, code: 'NOT_ELIGIBLE_ACTOR', messageZh: '仅当前发表遗言的玩家可结束遗言' };
+    }
+
+    this.clearTimer();
+    state.lastWordsPlayerId = null;
+    this.host.syncMemberMediaPolicies();
     this.processDeathInterruptsOrContinue();
+    return { ok: true, messageZh: '遗言发表完毕' };
+  }
+
+  /** 公投结算结果公示阶段（默认 5.5 秒），确保玩家看清放逐结果与票数再进入猎人开枪 / 警徽移交 / 下一夜。 */
+  private enterVoteResultPause(onContinue: () => void): void {
+    const state = this.roundState;
+    if (this.destroyed || !state) return;
+
+    this.clearTimer();
+    const now = Date.now();
+    const duration = Math.max(0, this.timing.voteResultDurationMs);
+    if (duration === 0) {
+      onContinue();
+      return;
+    }
+    const endsAt = now + duration;
+    state.phase = 'VOTE_RESULT';
+    state.phaseStartedAt = now;
+    state.phaseEndsAt = endsAt;
+
+    this.host.syncMemberMediaPolicies();
+    this.host.broadcastPublicPhaseChanged({
+      roundId: state.roundId,
+      phase: 'VOTE_RESULT',
+      phaseStartedAt: now,
+      phaseEndsAt: endsAt,
+    });
+    this.host.broadcastSnapshots();
+
+    this.scheduleTimer(duration, () => {
+      if (this.roundState?.phase === 'VOTE_RESULT') {
+        onContinue();
+      }
+    });
   }
 
   private evaluateWinCondition(
@@ -1812,6 +1954,7 @@ export class ClassicWerewolfSession {
         dawnSummaryZh: null,
         activeHunterPlayerId: null,
         activeSheriffTransferPlayerId: null,
+        lastWordsPlayerId: null,
         readyToVotePlayerIds: [],
         pkCandidateIds: [],
         votedPlayerIds: [],
@@ -1939,6 +2082,8 @@ export class ClassicWerewolfSession {
         state.phase === 'SHERIFF_TRANSFER'
           ? state.pendingSheriffTransferFromId
           : null,
+      lastWordsPlayerId:
+        state.phase === 'LAST_WORDS' ? state.lastWordsPlayerId : null,
       readyToVotePlayerIds: state.playerOrder.filter((pid) =>
         state.readyToVotePlayerIds.has(pid),
       ),

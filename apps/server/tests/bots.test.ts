@@ -7,7 +7,13 @@ import {
   extractJsonObject,
   isAllowedFreeGlmModel,
 } from '../src/bots/index.js';
-import { renderDrawStrokesToPngDataUrl } from '../src/bots/drivers/shared.js';
+import {
+  ChatEngagementGate,
+  hasHumanReady,
+  isRepetitiveChat,
+  renderDrawStrokesToPngDataUrl,
+} from '../src/bots/drivers/shared.js';
+import type { GenericRoomSnapshot } from '@online/shared';
 
 const servers: AppServerInstance[] = [];
 
@@ -192,5 +198,181 @@ describe('房间邀请智能陪玩与发言强触发自主决策', () => {
     expect(botReply.message.content).toContain('发言有点急');
     expect(callCount).toBeGreaterThanOrEqual(2);
     host.ws.close();
+  }, 15_000);
+
+  it('防复读守卫与存活真人准备判定：拦截自身/公屏复读，且只要求存活真人全员准备', () => {
+    const snap: GenericRoomSnapshot = {
+      stateVersion: 1,
+      serverTime: 10_000,
+      room: {
+        roomCode: 'T001',
+        gameId: 'classic-werewolf',
+        hostPlayerId: 'h1',
+        members: [
+          { playerId: 'h1', nickname: '甲', isHost: true, isConnected: true, isReady: true, joinedAt: 1, voiceMutedByUser: false, colorIndex: 0 },
+          { playerId: 'h2', nickname: '乙', isHost: false, isConnected: true, isReady: true, joinedAt: 2, voiceMutedByUser: false, colorIndex: 1 },
+          { playerId: 'b1', nickname: '陪玩1', isHost: false, isConnected: true, isReady: true, joinedAt: 3, voiceMutedByUser: false, colorIndex: 2, isBot: true },
+          { playerId: 'b2', nickname: '陪玩2', isHost: false, isConnected: true, isReady: true, joinedAt: 4, voiceMutedByUser: false, colorIndex: 3, isBot: true },
+        ],
+        voicePolicy: { canPublish: true, canPublishAudio: true, canPublishVideo: false, canPublishScreen: false, canSubscribe: true, reason: 'OPEN_MIC', updatedAt: 1 },
+        chatMessages: [
+          { id: 'm1', playerId: 'b1', nickname: '陪玩1', colorIndex: 2, content: '昨晚信息不多，我先听听前面发言。', sentAt: 5_000 },
+          { id: 'm2', playerId: 'h1', nickname: '甲', colorIndex: 0, content: '我觉得乙有点可疑。', sentAt: 6_000 },
+        ],
+        botThoughts: [],
+      },
+      game: { phase: 'DAY_DISCUSS' },
+    };
+
+    // 1) 防复读：拦截自己近乎相同的复读句与公屏高度雷同句，放行全新观点
+    expect(isRepetitiveChat('昨晚信息不多，我先听听前面发言', snap, 'b1', 1_000)).toBe(true);
+    expect(isRepetitiveChat('我也觉得乙有点可疑！', snap, 'b2', 1_000)).toBe(true);
+    expect(isRepetitiveChat('我是预言家，昨晚查了甲是金水。', snap, 'b1', 1_000)).toBe(false);
+    // 跨局时间过滤：minSentAt 晚于旧消息时不被旧局聊天误拦
+    expect(isRepetitiveChat('昨晚信息不多，我先听听前面发言', snap, 'b1', 9_000)).toBe(false);
+
+    // 2) 房间级发言间隔节流：b1 刚说完，b2 未被点名时会被短间隔节流
+    const gate = new ChatEngagementGate();
+    expect(gate.tryConsumeSpeech('T001', 'p1', snap, 'b1', '我报平民，先听后置位归票。', { minSentAt: 1_000 })).toBe(true);
+    expect(gate.tryConsumeSpeech('T001', 'p1', snap, 'b2', '我怀疑刚才沉默的那位。', { minSentAt: 1_000 })).toBe(false);
+
+    // 3) hasHumanReady：两位存活真人必须全员准备；若 h2 已出局则仅看存活的 h1；无存活真人时自动放行
+    expect(hasHumanReady(snap, ['h1'], ['h1', 'h2', 'b1', 'b2'])).toBe(false);
+    expect(hasHumanReady(snap, ['h1', 'h2'], ['h1', 'h2', 'b1', 'b2'])).toBe(true);
+    expect(hasHumanReady(snap, ['h1'], ['h1', 'b1', 'b2'])).toBe(true);
+    expect(hasHumanReady(snap, [], ['b1', 'b2'])).toBe(true);
   });
+
+  it('经典狼人杀公投结果缓冲 + 留遗言环节 + 再开新局彻底清空旧局公屏上下文', async () => {
+    const server = createAppServer({
+      port: 0,
+      voiceConfig: {},
+      classicWerewolfOptions: {
+        timing: {
+          dawnDurationMs: 60,
+          voteResultDurationMs: 120,
+          lastWordsDurationMs: 5_000,
+        },
+        fixedDealProvider: () => ['WEREWOLF', 'WEREWOLF', 'SEER', 'WITCH', 'HUNTER', 'VILLAGER'],
+      },
+    });
+    servers.push(server);
+    const info = await server.start();
+
+    const clients = await Promise.all(Array.from({ length: 6 }, () => connectWs(info.wsUrl)));
+    const host = clients[0]!;
+    host.send({ event: 'create_room', commandId: 'lw-c0', gameId: 'classic-werewolf', nickname: '玩家1' });
+    const joined0 = await host.waitFor<{ roomCode: string; playerId: string }>((m) => m.event === 'room_joined');
+    const roomCode = joined0.roomCode;
+    const playerIds: string[] = [joined0.playerId];
+
+    for (let i = 1; i < 6; i += 1) {
+      clients[i]!.send({ event: 'join_room', commandId: `lw-j${i}`, roomCode, nickname: `玩家${i + 1}` });
+      const j = await clients[i]!.waitFor<{ playerId: string }>((m) => m.event === 'room_joined');
+      playerIds.push(j.playerId);
+      clients[i]!.send({ event: 'toggle_ready', commandId: `lw-r${i}`, ready: true });
+      await clients[i]!.waitFor((m) => m.event === 'command_ack' && m.commandId === `lw-r${i}`);
+    }
+
+    host.send({ event: 'game_command', commandId: 'lw-start', action: 'start_round', payload: { enableSheriff: false } });
+    const nightSnap = await host.waitFor<{ snapshot: { game: { roundId: string; phase: string } } }>(
+      (m) => m.event === 'room_snapshot' && (m.snapshot as { game: { phase: string } }).game.phase === 'NIGHT',
+    );
+    const round1 = nightSnap.snapshot.game.roundId;
+
+    // 第 1 夜：空刀 + 预言家查验 + 女巫跳过 -> 进入 DAY_DISCUSS
+    clients[0]!.send({ event: 'game_command', commandId: 'lw-w0', action: 'wolf_kill', payload: { roundId: round1, targetPlayerId: null } });
+    clients[1]!.send({ event: 'game_command', commandId: 'lw-w1', action: 'wolf_kill', payload: { roundId: round1, targetPlayerId: null } });
+    clients[2]!.send({ event: 'game_command', commandId: 'lw-s', action: 'seer_check', payload: { roundId: round1, targetPlayerId: playerIds[5] } });
+    await clients[3]!.waitFor(
+      (m) => m.event === 'room_snapshot' && (m.snapshot as { game: { nightStep: string | null } }).game.nightStep === 'WITCH',
+    );
+    clients[3]!.send({
+      event: 'game_command',
+      commandId: 'lw-wi',
+      action: 'witch_action',
+      payload: { roundId: round1, useAntidote: false, poisonTargetId: null },
+    });
+
+    await host.waitFor(
+      (m) => m.event === 'room_snapshot' && (m.snapshot as { game: { phase: string } }).game.phase === 'DAY_DISCUSS',
+    );
+
+    // 第 1 局发一条公屏聊天，验证后续再开第 2 局时彻底清空
+    host.send({ event: 'send_room_chat', commandId: 'lw-chat1', content: '第一局专属机密线索' });
+    await host.waitFor((m) => m.event === 'room_chat_message');
+
+    // 全员准备进入公投，把 3 号预言家投出局（剩余 2 狼 2 神 1 民，对局未结束 -> 进入 VOTE_RESULT -> LAST_WORDS）
+    for (let i = 0; i < 6; i += 1) {
+      clients[i]!.send({ event: 'game_command', commandId: `lw-rtv${i}`, action: 'ready_to_vote', payload: { roundId: round1, ready: true } });
+    }
+    await host.waitFor(
+      (m) => m.event === 'room_snapshot' && (m.snapshot as { game: { phase: string } }).game.phase === 'DAY_VOTE',
+    );
+    for (let i = 0; i < 6; i += 1) {
+      const target = i === 2 ? playerIds[0] : playerIds[2];
+      clients[i]!.send({ event: 'game_command', commandId: `lw-v${i}`, action: 'submit_vote', payload: { roundId: round1, targetPlayerId: target } });
+    }
+
+    // 必须先经过 VOTE_RESULT 公示缓冲，再进入 LAST_WORDS 遗言环节！
+    await host.waitFor(
+      (m) => m.event === 'room_snapshot' && (m.snapshot as { game: { phase: string } }).game.phase === 'VOTE_RESULT',
+    );
+    const lwSnap = await clients[2]!.waitFor<{
+      snapshot: {
+        room: { voicePolicy: { canPublishAudio: boolean; reason: string } };
+        game: { phase: string; lastWordsPlayerId: string | null };
+      };
+    }>((m) => m.event === 'room_snapshot' && (m.snapshot as { game: { phase: string } }).game.phase === 'LAST_WORDS');
+    expect(lwSnap.snapshot.game.lastWordsPlayerId).toBe(playerIds[2]);
+    // 遗言环节：被放逐者临时开放麦与公屏聊天权限
+    expect(lwSnap.snapshot.room.voicePolicy.canPublishAudio).toBe(true);
+
+    clients[2]!.send({ event: 'send_room_chat', commandId: 'lw-msg', content: '我是预言家被抗推了，注意 1 号！' });
+    await clients[2]!.waitFor((m) => m.event === 'room_chat_message' && (m.message as { content: string }).content.includes('我是预言家'));
+
+    // 被放逐者主动点击结束遗言 -> 进入第 2 夜
+    clients[2]!.send({ event: 'game_command', commandId: 'lw-done', action: 'finish_last_words', payload: { roundId: round1 } });
+    const night2 = await host.waitFor<{ snapshot: { game: { phase: string; dayNumber: number } } }>(
+      (m) =>
+        m.event === 'room_snapshot' &&
+        (m.snapshot as { game: { phase: string; dayNumber: number } }).game.phase === 'NIGHT' &&
+        (m.snapshot as { game: { dayNumber: number } }).game.dayNumber === 2,
+    );
+    expect(night2.snapshot.game.dayNumber).toBe(2);
+
+    // 第 2 夜：狼刀唯一的 6 号平民，女巫不救不毒 -> 天亮屠民立刻 GAME_OVER
+    clients[0]!.send({ event: 'game_command', commandId: 'lw-n2w0', action: 'wolf_kill', payload: { roundId: round1, targetPlayerId: playerIds[5] } });
+    clients[1]!.send({ event: 'game_command', commandId: 'lw-n2w1', action: 'wolf_kill', payload: { roundId: round1, targetPlayerId: playerIds[5] } });
+    await clients[3]!.waitFor(
+      (m) => m.event === 'room_snapshot' && (m.snapshot as { game: { nightStep: string | null; dayNumber: number } }).game.dayNumber === 2 && (m.snapshot as { game: { nightStep: string | null } }).game.nightStep === 'WITCH',
+    );
+    clients[3]!.send({
+      event: 'game_command',
+      commandId: 'lw-n2wi',
+      action: 'witch_action',
+      payload: { roundId: round1, useAntidote: false, poisonTargetId: null },
+    });
+    await host.waitFor(
+      (m) => m.event === 'room_snapshot' && (m.snapshot as { game: { phase: string } }).game.phase === 'GAME_OVER',
+    );
+
+    // 返回大厅 -> 全员准备 -> 再开第 2 局 -> 校验第 1 局公屏聊天已彻底清空（零跨局上下文污染）
+    host.send({ event: 'game_command', commandId: 'lw-lob', action: 'return_to_lobby', payload: { roundId: round1 } });
+    await host.waitFor((m) => m.event === 'command_ack' && m.commandId === 'lw-lob');
+    for (let i = 1; i < 6; i += 1) {
+      clients[i]!.send({ event: 'toggle_ready', commandId: `lw-r2-${i}`, ready: true });
+      await clients[i]!.waitFor((m) => m.event === 'command_ack' && m.commandId === `lw-r2-${i}`);
+    }
+    host.send({ event: 'game_command', commandId: 'lw-start2', action: 'start_round', payload: { enableSheriff: false } });
+    const round2Snap = await host.waitFor<{ snapshot: { room: { chatMessages: unknown[] }; game: { phase: string; roundId: string } } }>(
+      (m) =>
+        m.event === 'room_snapshot' &&
+        (m.snapshot as { game: { phase: string; roundId: string } }).game.phase === 'NIGHT' &&
+        (m.snapshot as { game: { roundId: string } }).game.roundId !== round1,
+    );
+    expect(round2Snap.snapshot.room.chatMessages).toEqual([]);
+
+    for (const c of clients) c.ws.close();
+  }, 15_000);
 });

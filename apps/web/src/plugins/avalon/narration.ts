@@ -23,6 +23,11 @@ export function avalonBeats(prev: AvalonSnapshot, next: AvalonSnapshot): StageBe
               interrupt: true,
               cue: 'ui_confirm',
               impact: { tone: 'gold' },
+              banner: {
+                theme: 'quest_ok',
+                title: '圆桌表决通过',
+                subtitle: `${v.approveCount} 票赞成 · ${v.rejectCount} 票反对`,
+              },
             }
           : {
               speak: `表决否决，${v.rejectCount}票反对${next.phase === 'TEAM_PROPOSE' ? '，队长顺延' : ''}`,
@@ -31,8 +36,25 @@ export function avalonBeats(prev: AvalonSnapshot, next: AvalonSnapshot): StageBe
               interrupt: true,
               cue: 'vote_lock',
               impact: { tone: 'red' },
+              banner: {
+                theme: 'danger',
+                title: '圆桌表决否决',
+                subtitle: `${v.approveCount} 票赞成 · ${v.rejectCount} 票反对`,
+              },
             },
       );
+    }
+  }
+
+  // 湖中仙女查验公开记录（只公开谁查验了谁，绝不泄露阵营）
+  if (!newRound && next.ladyHistory.length > prev.ladyHistory.length) {
+    const l = next.ladyHistory[next.ladyHistory.length - 1];
+    if (l) {
+      beats.push({
+        cue: 'role_wake',
+        impact: { tone: 'gold' },
+        pop: { text: `${l.inspectorNickname} 已查验 ${l.targetNickname}`, tone: 'gold' },
+      });
     }
   }
 

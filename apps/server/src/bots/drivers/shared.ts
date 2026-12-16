@@ -25,9 +25,9 @@ export function personaHeaderZh(bot: BotMemberInfo): string {
   return `你是「${bot.nickname}」（风格：${bot.persona.labelZh}——${bot.persona.styleZh}）。${difficultyPromptZh(bot.difficulty)} 严禁透露自己是机器人或模型，公屏发言必须简短自然（10~42字以内），不要长篇大论。`;
 }
 
-export function formatRecentChat(snapshot: GenericRoomSnapshot, limit = 12): string {
-  const msgs = snapshot.room.chatMessages.slice(-limit);
-  if (msgs.length === 0) return '（公屏暂无发言）';
+export function formatRecentChat(snapshot: GenericRoomSnapshot, limit = 12, minSentAt = 0): string {
+  const msgs = snapshot.room.chatMessages.filter((m) => m.sentAt >= minSentAt).slice(-limit);
+  if (msgs.length === 0) return '（本局公屏暂无发言）';
   return msgs.map((m) => `${m.nickname}: ${m.content}`).join('\n');
 }
 
@@ -35,11 +35,94 @@ export function isBotMember(snapshot: GenericRoomSnapshot, playerId: string): bo
   return Boolean(snapshot.room.members.find((m) => m.playerId === playerId)?.isBot);
 }
 
-export function hasHumanReady(snapshot: GenericRoomSnapshot, readyIds: readonly string[]): boolean {
+/** 返回存活（或全体）已连线真人中是否至少有一人。 */
+export function hasAliveHuman(snapshot: GenericRoomSnapshot, alivePlayerIds?: readonly string[]): boolean {
+  const aliveSet = alivePlayerIds ? new Set(alivePlayerIds) : null;
+  return snapshot.room.members.some((m) => !m.isBot && m.isConnected && (!aliveSet || aliveSet.has(m.playerId)));
+}
+
+/**
+ * 仅当所有存活（若提供 alivePlayerIds）且在线的真人都已点击准备时返回 true；
+ * 若当前已无存活真人（例如真人已出局观战），返回 true 防止陪玩卡死讨论倒计时。
+ */
+export function hasHumanReady(
+  snapshot: GenericRoomSnapshot,
+  readyIds: readonly string[],
+  alivePlayerIds?: readonly string[],
+): boolean {
   const readySet = new Set(readyIds);
-  const humans = snapshot.room.members.filter((m) => !m.isBot && m.isConnected);
+  const aliveSet = alivePlayerIds ? new Set(alivePlayerIds) : null;
+  const humans = snapshot.room.members.filter((m) => !m.isBot && m.isConnected && (!aliveSet || aliveSet.has(m.playerId)));
   if (humans.length === 0) return true;
-  return humans.some((h) => readySet.has(h.playerId));
+  return humans.every((h) => readySet.has(h.playerId));
+}
+
+/** 计算当前陪玩在房间内所有陪玩中的确定性错峰序号（0, 1, 2...），避免所有陪玩同秒扎堆发言或投票。 */
+export function botStaggerIndex(snapshot: GenericRoomSnapshot, botPlayerId: string): number {
+  const bots = snapshot.room.members.filter((m) => m.isBot);
+  const idx = bots.findIndex((m) => m.playerId === botPlayerId);
+  return idx >= 0 ? idx : 0;
+}
+
+function normalizeChatText(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[\s，。！？、,.!?~～…“”"':：；;（）()【】\[\]\-—·]+/g, '');
+}
+
+/** 基于字符二元组（2-gram）Dice 系数计算两句中文口语相似度（0~1）。 */
+export function textSimilarity(a: string, b: string): number {
+  const na = normalizeChatText(a);
+  const nb = normalizeChatText(b);
+  if (!na || !nb) return 0;
+  if (na === nb) return 1;
+  if (na.length <= 2 || nb.length <= 2) return na === nb ? 1 : 0;
+  const gramsA = new Map<string, number>();
+  for (let i = 0; i < na.length - 1; i += 1) {
+    const g = na.slice(i, i + 2);
+    gramsA.set(g, (gramsA.get(g) ?? 0) + 1);
+  }
+  let overlap = 0;
+  for (let i = 0; i < nb.length - 1; i += 1) {
+    const g = nb.slice(i, i + 2);
+    const cnt = gramsA.get(g) ?? 0;
+    if (cnt > 0) {
+      overlap += 1;
+      gramsA.set(g, cnt - 1);
+    }
+  }
+  return (2 * overlap) / (na.length - 1 + (nb.length - 1));
+}
+
+/** 拦截车轱辘复读：与自己近期发言高度相似（>=0.42）或与公屏最近几条雷同（>=0.56）即判为复读。 */
+export function isRepetitiveChat(
+  candidate: string,
+  snapshot: GenericRoomSnapshot,
+  botPlayerId: string,
+  minSentAt = 0,
+): boolean {
+  const norm = normalizeChatText(candidate);
+  if (norm.length < 2) return true;
+  const recent = snapshot.room.chatMessages.filter((m) => m.sentAt >= minSentAt);
+  const ownRecent = recent.filter((m) => m.playerId === botPlayerId).slice(-4);
+  for (const prev of ownRecent) {
+    const prevNorm = normalizeChatText(prev.content);
+    if (!prevNorm) continue;
+    if (
+      prevNorm === norm ||
+      (Math.min(norm.length, prevNorm.length) >= 5 && (prevNorm.includes(norm) || norm.includes(prevNorm))) ||
+      textSimilarity(norm, prevNorm) >= 0.42
+    ) {
+      return true;
+    }
+  }
+  const roomRecent = recent.slice(-6);
+  for (const prev of roomRecent) {
+    if (textSimilarity(norm, prev.content) >= 0.56) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function parseReactiveDecision(obj: Record<string, unknown> | null): ReactiveDecision | null {
@@ -117,8 +200,8 @@ export function buildReactiveSystemPrompt(
   return (
     `${personaHeaderZh(bot)} ${gameRoleHint}\n` +
     `你拥有完全自主权，每次被发言或阶段事件触发时，从以下 4 种策略中择一：\n` +
-    `- silent：战略沉默/冷眼观察/故意不理对方（避免话多露馅或无话硬说，但必须在 thought 中写明理由）；\n` +
-    `- speak：公屏说一句简短自然、不复读前人的口语（10~40字）；\n` +
+    `- silent：战略沉默/冷眼观察/故意不理对方（若你刚发过言、前面已有队友讲过类似观点、或对方并非在问你，请优先选 silent，切忌复读水字数，并在 thought 中写明理由）；\n` +
+    `- speak：公屏说一句全新角度、简短自然的口语（10~38字，严禁重复自己或前人刚说过的话）；\n` +
     `- act：不发言，直接执行或修改选项（${actionHint}）；\n` +
     `- speak_and_act：边发言边执行或修改选项。\n` +
     `只输出合法 JSON（不要 markdown 代码块）：{"thought":"简短内心独白(20字内)","decision":"silent|speak|act|speak_and_act","chat":"发言内容(沉默留空)"${extraJsonFields}}`
@@ -146,19 +229,79 @@ export function resolvePlayerId(
   return null;
 }
 
+interface RoomGateEntry {
+  phaseKey: string;
+  botStreak: number;
+  lastHumanMsgId: string;
+  lastBotMsgId: string;
+  lastBotSpeakAt: number;
+  spokenCountByBot: Map<string, number>;
+  spokenLinesByBot: Map<string, string[]>;
+}
+
 /**
- * 房间级发言互动节流器：
- * - 真人每次发言：清零 botOnlyStreak，返回 true，强制触发在场陪玩进入模型决策；
- * - 陪玩发言：若点名了当前陪玩或 botOnlyStreak <= 2 允许适度互动；超过上限则暂停互聊直至真人发言或切阶段。
+ * 房间级发言互动节流与防复读守卫：
+ * - 真人每次发言：清零 botOnlyStreak，返回 true，强制触发在场陪玩进入模型决策（模型可自主选 silent/speak/act）；
+ * - 陪玩发言：严格限流互聊，避免多陪玩无限互捧或车轱辘复读；
+ * - 统一管理房间级错峰发言间隔、单阶段每人发言上限与文本相似度去重。
  */
 export class ChatEngagementGate {
-  private readonly roomStreak = new Map<string, { phaseKey: string; botStreak: number; lastHumanMsgId: string; lastBotMsgId: string }>();
+  private readonly roomStreak = new Map<string, RoomGateEntry>();
 
-  resetPhase(roomCode: string, phaseKey: string): void {
+  private getOrCreate(roomCode: string, phaseKey: string): RoomGateEntry {
     const cur = this.roomStreak.get(roomCode);
     if (!cur || cur.phaseKey !== phaseKey) {
-      this.roomStreak.set(roomCode, { phaseKey, botStreak: 0, lastHumanMsgId: '', lastBotMsgId: '' });
+      const fresh: RoomGateEntry = {
+        phaseKey,
+        botStreak: 0,
+        lastHumanMsgId: '',
+        lastBotMsgId: '',
+        lastBotSpeakAt: 0,
+        spokenCountByBot: new Map(),
+        spokenLinesByBot: new Map(),
+      };
+      this.roomStreak.set(roomCode, fresh);
+      return fresh;
     }
+    return cur;
+  }
+
+  resetPhase(roomCode: string, phaseKey: string): void {
+    this.getOrCreate(roomCode, phaseKey);
+  }
+
+  /** 阶段开场发言错峰延迟（按陪玩序号阶梯错开，模拟真人轮流开麦）。 */
+  openingDelayMs(snapshot: GenericRoomSnapshot, botPlayerId: string): number {
+    const idx = botStaggerIndex(snapshot, botPlayerId);
+    return 3200 + idx * 3800 + randInt(0, 1400);
+  }
+
+  /** 收到公屏发言后的错峰思考延迟（被点名更快回应，其余按序号梯次错开，防止同秒刷屏）。 */
+  reactionDelayMs(snapshot: GenericRoomSnapshot, botPlayerId: string, mentionedMe: boolean): number {
+    if (mentionedMe) return randInt(1400, 2600);
+    const idx = botStaggerIndex(snapshot, botPlayerId);
+    return 2200 + idx * 2400 + randInt(0, 900);
+  }
+
+  /** 动作决策（投票/上警/夜晚操作等）错峰思考延迟，避免全员不假思索秒点。 */
+  actionDelayMs(
+    snapshot: GenericRoomSnapshot,
+    botPlayerId: string,
+    baseMinMs: number,
+    baseMaxMs: number,
+    stepMs = 1300,
+  ): number {
+    const idx = botStaggerIndex(snapshot, botPlayerId);
+    return randInt(baseMinMs, baseMaxMs) + idx * stepMs;
+  }
+
+  /** 提示模型自己在本阶段已说过的话，避免重复表达同一观点。 */
+  formatOwnSpokenHint(roomCode: string, phaseKey: string, botPlayerId: string): string {
+    const cur = this.roomStreak.get(roomCode);
+    if (!cur || cur.phaseKey !== phaseKey) return '';
+    const lines = cur.spokenLinesByBot.get(botPlayerId);
+    if (!lines || lines.length === 0) return '';
+    return `\n你本阶段已经说过：「${lines.slice(-3).join('」/「')}」。严禁重复相同意思，若无新信息请选 silent。`;
   }
 
   shouldTriggerOnChat(
@@ -168,8 +311,7 @@ export class ChatEngagementGate {
     bot: BotMemberInfo,
     message: RoomChatMessage,
   ): { readonly trigger: boolean; readonly isHumanSpeaker: boolean; readonly mentionedMe: boolean } {
-    this.resetPhase(roomCode, phaseKey);
-    const entry = this.roomStreak.get(roomCode)!;
+    const entry = this.getOrCreate(roomCode, phaseKey);
     const fromBot = isBotMember(snapshot, message.playerId);
     const mentionedMe = message.content.includes(bot.nickname);
 
@@ -185,17 +327,68 @@ export class ChatEngagementGate {
       entry.lastBotMsgId = message.id;
       entry.botStreak += 1;
     }
-    if (mentionedMe && entry.botStreak <= 3) {
+    if (mentionedMe && entry.botStreak <= 2) {
       return { trigger: true, isHumanSpeaker: false, mentionedMe: true };
     }
-    if (entry.botStreak <= 2 && Math.random() < 0.45) {
+    if (entry.botStreak <= 1 && Math.random() < 0.25) {
       return { trigger: true, isHumanSpeaker: false, mentionedMe: false };
     }
     return { trigger: false, isHumanSpeaker: false, mentionedMe: false };
   }
 
+  /**
+   * 发言落地前的最终节流与防复读守卫：
+   * - 过滤空文本或与自己/公屏近期高度雷同的复读句；
+   * - 限制单陪玩单阶段发言条数（被真人点名时放宽上限，保证有问必答）；
+   * - 限制房间内任意两名陪玩连续发言的最小间隔（非点名 >= 3.8s，点名 >= 1.4s），彻底消除刷屏。
+   */
+  tryConsumeSpeech(
+    roomCode: string,
+    phaseKey: string,
+    snapshot: GenericRoomSnapshot,
+    botPlayerId: string,
+    text: string,
+    options: {
+      readonly mentionedMe?: boolean;
+      readonly isHumanTriggered?: boolean;
+      readonly minSentAt?: number;
+      readonly maxPerPhase?: number;
+    } = {},
+  ): boolean {
+    const trimmed = text.trim();
+    if (!trimmed) return false;
+    const entry = this.getOrCreate(roomCode, phaseKey);
+    const mentionedMe = options.mentionedMe === true;
+    const minSentAt = options.minSentAt ?? 0;
+
+    if (isRepetitiveChat(trimmed, snapshot, botPlayerId, minSentAt)) {
+      return false;
+    }
+
+    const baseCap = options.maxPerPhase ?? 2;
+    const cap = mentionedMe ? baseCap + 2 : options.isHumanTriggered ? baseCap + 1 : baseCap;
+    const used = entry.spokenCountByBot.get(botPlayerId) ?? 0;
+    if (used >= cap) {
+      return false;
+    }
+
+    const now = Date.now();
+    const minGapMs = mentionedMe ? 1400 : 3800;
+    if (entry.lastBotSpeakAt > 0 && now - entry.lastBotSpeakAt < minGapMs) {
+      return false;
+    }
+
+    entry.lastBotSpeakAt = now;
+    entry.spokenCountByBot.set(botPlayerId, used + 1);
+    const lines = entry.spokenLinesByBot.get(botPlayerId) ?? [];
+    lines.push(trimmed);
+    if (lines.length > 5) lines.shift();
+    entry.spokenLinesByBot.set(botPlayerId, lines);
+    return true;
+  }
+
   recordBotSpoke(_roomCode: string, _phaseKey: string): void {
-    // 计数已在 shouldTriggerOnChat 中同步递增
+    // 计数已由 tryConsumeSpeech 与 shouldTriggerOnChat 统一维护
   }
 
   cleanup(roomCode: string): void {

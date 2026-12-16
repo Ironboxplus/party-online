@@ -73,16 +73,18 @@ export function werewolfBeats(prev: WerewolfSnapshot, next: WerewolfSnapshot): S
           banner: { theme: 'night', title: '天黑请闭眼', subtitle: '夜晚行动开始，听到身份再睁眼' },
         });
         break;
-      case 'DAY':
+      case 'DAY': {
+        const lastNightStep = prev.phase === 'NIGHT' ? prev.currentNightPhaseId : null;
         beats.push({
           speak: '天亮了，请睁眼，开始自由讨论',
-          clips: ['onw_dawn'],
+          clips: lastNightStep ? [oneNightCloseClip(lastNightStep), 'onw_dawn'] : ['onw_dawn'],
           interrupt: true,
           tone: 'dawn',
           cue: 'dawn_break',
           banner: { theme: 'dawn', title: '天亮了', subtitle: '请睁眼，开始自由讨论' },
         });
         break;
+      }
       case 'VOTING':
         beats.push({
           speak: '请投出你怀疑的对象',

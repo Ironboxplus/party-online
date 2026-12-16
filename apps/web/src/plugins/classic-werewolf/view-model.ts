@@ -83,7 +83,10 @@ export function phaseHeadline(s: ClassicWerewolfSnapshot): PhaseHeadline {
     case 'DAY_DISCUSS':
     case 'DAY_VOTE':
     case 'PK_VOTE':
+    case 'VOTE_RESULT':
       return { title: `第 ${d} 天`, subtitle: CLASSIC_PHASE_NAME[s.phase], night: false };
+    case 'LAST_WORDS':
+      return { title: CLASSIC_PHASE_NAME.LAST_WORDS, subtitle: `「${nameOf(s.lastWordsPlayerId)}」正在发表遗言`, night: false };
     case 'GAME_OVER':
       return { title: CLASSIC_PHASE_NAME.GAME_OVER, subtitle: s.gameOver ? WINNER_ZH[s.gameOver.winner] : null, night: false };
   }
@@ -157,7 +160,8 @@ export type ClassicActionKind =
   | 'hunter_shoot'
   | 'transfer_sheriff'
   | 'ready_to_vote'
-  | 'day_vote';
+  | 'day_vote'
+  | 'finish_last_words';
 
 export interface ClassicAction {
   readonly kind: ClassicActionKind;
@@ -193,6 +197,19 @@ export function classicActionFor(s: ClassicWerewolfSnapshot): ClassicAction {
       return { kind: 'transfer_sheriff', targets: new Set(aliveOthers), promptZh: '你出局了：把警徽移交给一名存活玩家，或撕毁警徽', confirmZh: '移交警徽', skipZh: '撕毁警徽', done: false };
     }
     return wait(`等待警长「${nameOf(s.activeSheriffTransferPlayerId)}」移交警徽`);
+  }
+  if (s.phase === 'LAST_WORDS') {
+    if (s.lastWordsPlayerId === me) {
+      return {
+        kind: 'finish_last_words',
+        targets: EMPTY,
+        promptZh: '你被公投放逐：现在可开麦或在公屏发表遗言，讲完点「结束遗言」',
+        confirmZh: '结束遗言',
+        skipZh: null,
+        done: false,
+      };
+    }
+    return wait(`正在倾听「${nameOf(s.lastWordsPlayerId)}」发表遗言`);
   }
 
   if (s.phase === 'LOBBY') return wait('等待开局');
@@ -253,6 +270,8 @@ export function classicActionFor(s: ClassicWerewolfSnapshot): ClassicAction {
     }
     case 'DAWN_ANNOUNCE':
       return wait('天亮了，请查看昨夜结果');
+    case 'VOTE_RESULT':
+      return wait(s.lastVoteSummaryZh ? presentServerText(s.lastVoteSummaryZh) : '公投结果已揭晓，即将进入下一阶段');
     case 'DAY_DISCUSS':
       return { kind: 'ready_to_vote', targets: EMPTY, promptZh: '轮流发言；觉得聊够了就点「准备投票」', confirmZh: null, skipZh: null, done: false };
     case 'DAY_VOTE':

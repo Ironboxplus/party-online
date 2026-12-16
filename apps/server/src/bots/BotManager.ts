@@ -173,6 +173,17 @@ export class BotManager {
     }
   }
 
+  onNewRound(roomCode: string): void {
+    this.clearRoomTimers(roomCode);
+    for (const d of this.drivers.values()) {
+      try {
+        d.onRoomCleanup?.(roomCode);
+      } catch {
+        /* 忽略 */
+      }
+    }
+  }
+
   onRoomDestroyed(roomCode: string): void {
     this.clearRoomTimers(roomCode);
     for (const d of this.drivers.values()) {

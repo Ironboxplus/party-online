@@ -5,6 +5,7 @@
 import {
   CLASSIC_WEREWOLF_META,
   ERROR_MESSAGES,
+  classicFinishLastWordsPayloadSchema,
   classicGuardProtectPayloadSchema,
   classicHunterShootPayloadSchema,
   classicReadyToVotePayloadSchema,
@@ -298,6 +299,20 @@ class ClassicWerewolfPluginSessionAdapter implements GamePluginSession {
           parsed.data.roundId,
           parsed.data.targetPlayerId,
         );
+      }
+
+      case 'finish_last_words': {
+        const parsed = classicFinishLastWordsPayloadSchema.safeParse(
+          command.payload,
+        );
+        if (!parsed.success) {
+          return {
+            ok: false,
+            code: 'INVALID_MESSAGE',
+            messageZh: ERROR_MESSAGES.INVALID_MESSAGE,
+          };
+        }
+        return this.session.finishLastWords(playerId, parsed.data.roundId);
       }
 
       case 'return_to_lobby': {

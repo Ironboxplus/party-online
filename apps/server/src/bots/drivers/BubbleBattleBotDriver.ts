@@ -34,7 +34,9 @@ export class BubbleBattleBotDriver implements GameBotDriver {
       return;
     }
 
-    const cadence = this.nextCadence(ctx.bot.difficulty, me.frozenUntil);
+    const roundStart = ctx.bridge.getRoundStartedAt(ctx.roomCode);
+    const openingGrace = roundStart > 0 ? Math.max(0, 2400 - (Date.now() - roundStart)) : 0;
+    const cadence = Math.max(this.nextCadence(ctx.bot.difficulty, me.frozenUntil), openingGrace);
     // 用 scheduleIfIdle 防止其他玩家高频开炮快照反复重置本陪玩定时导致饿死
     ctx.scheduleIfIdle(ctx.roomCode, `bb:${ctx.bot.playerId}`, cadence, () => this.fireBestShot(ctx, g.roundId!));
   }

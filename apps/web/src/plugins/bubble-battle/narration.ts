@@ -23,7 +23,13 @@ export function bubbleBeats(prev: BubbleBattleSnapshot, next: BubbleBattleSnapsh
         ];
       case 'RESULT': {
         const winner = next.winnerPlayerId ? next.rankings.find((r) => r.playerId === next.winnerPlayerId) : undefined;
-        return [championBeat(winner ? [winner] : [], next.myPlayerId)];
+        const beforeMe = prev.players.find((p) => p.playerId === prev.myPlayerId);
+        const nowMe = next.players.find((p) => p.playerId === next.myPlayerId);
+        const out: StageBeat[] = [championBeat(winner ? [winner] : [], next.myPlayerId)];
+        if (beforeMe?.alive && nowMe && !nowMe.alive) {
+          out.push({ impact: { tone: 'red', shake: true }, pop: { text: '出局', tone: 'red' } });
+        }
+        return out;
       }
       case 'LOBBY':
         return [];

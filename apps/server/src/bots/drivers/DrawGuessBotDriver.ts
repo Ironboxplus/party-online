@@ -62,7 +62,7 @@ export class DrawGuessBotDriver implements GameBotDriver {
     // 1. 陪玩当画手：选词
     if (g.phase === 'CHOOSING_WORD' && g.isMyTurnToDraw && g.candidateWords.length > 0) {
       if (this.ledger.claim(ctx.roomCode, `choose:${turnKey}:${ctx.bot.playerId}`)) {
-        ctx.schedule(ctx.roomCode, `choose:${ctx.bot.playerId}`, randInt(1000, 2200), () => {
+        ctx.schedule(ctx.roomCode, `choose:${ctx.bot.playerId}`, randInt(2600, 4400), () => {
           const picked = pickRandom(g.candidateWords)!;
           ctx.bridge.executeBotGameCommand(ctx.roomCode, ctx.bot.playerId, 'choose_word', {
             roundId: g.roundId,
@@ -78,7 +78,7 @@ export class DrawGuessBotDriver implements GameBotDriver {
     if (g.phase === 'DRAWING' && g.isMyTurnToDraw && g.mySecretWord) {
       if (this.ledger.claim(ctx.roomCode, `draw:${turnKey}:${ctx.bot.playerId}`)) {
         const secret = g.mySecretWord;
-        ctx.schedule(ctx.roomCode, `draw:${ctx.bot.playerId}`, 900, () =>
+        ctx.schedule(ctx.roomCode, `draw:${ctx.bot.playerId}`, 1800, () =>
           this.drawSketch(ctx, g.roundId!, g.turnIndex, secret.text, secret.category),
         );
       }

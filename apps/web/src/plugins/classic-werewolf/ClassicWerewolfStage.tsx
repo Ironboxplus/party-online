@@ -182,7 +182,10 @@ export function ClassicWerewolfStage({ snapshot: s, room, client, voice, clockOf
   // 只认房间策略的夜晚禁言原因；亡灵自身的 DEAD_SPECTATOR_MUTE 不能把白天存活席位标成夜晚锁麦
   const nightLock = s.phase === 'NIGHT' || room.voicePolicy.reason === 'NIGHT_MUTE';
   const voiceOf = (seat: ClassicSeat): SeatVoice => ({
-    speaking: seat.alive && voice.activeSpeakerIds.has(seat.playerId) && !nightLock,
+    speaking:
+      (seat.alive || (s.phase === 'LAST_WORDS' && s.lastWordsPlayerId === seat.playerId)) &&
+      voice.activeSpeakerIds.has(seat.playerId) &&
+      !nightLock,
     selfMuted: seat.member?.voiceMutedByUser ?? false,
     nightLock,
   });
@@ -193,7 +196,7 @@ export function ClassicWerewolfStage({ snapshot: s, room, client, voice, clockOf
 
       {focus && s.phase !== 'LOBBY' && s.phase !== 'GAME_OVER' && <ClassicIdentityFocus focus={focus} />}
 
-      {ghost && (
+      {ghost && !(s.phase === 'LAST_WORDS' && s.lastWordsPlayerId === me) && (
         <div data-testid="classic-ghost-banner" className="flex shrink-0 items-center gap-2 border-b bg-[#262a33]/95 px-3 py-1.5 text-[12px] text-ivory-200/85 md:px-5">
           <Ghost className="size-4 shrink-0 text-ivory-200/70" />
           <span className="min-w-0">
@@ -284,6 +287,7 @@ export function ClassicWerewolfStage({ snapshot: s, room, client, voice, clockOf
               onWitchSkip={() => inRound('witch_action', { useAntidote: false, poisonTargetId: null })}
               onSignup={(run) => inRound('sheriff_signup', { run })}
               onReadyToVote={() => inRound('ready_to_vote', { ready: !s.readyToVotePlayerIds.includes(me) })}
+              onFinishLastWords={() => inRound('finish_last_words', {})}
             />
           )}
         </div>
@@ -723,6 +727,12 @@ function CenterDisc({
     case 'PK_VOTE':
       note = `已投票 ${s.votedPlayerIds.length} 人 · 存活 ${alive} 人`;
       break;
+    case 'VOTE_RESULT':
+      note = s.lastVoteSummaryZh ? presentServerText(s.lastVoteSummaryZh) : '公投结果已揭晓';
+      break;
+    case 'LAST_WORDS':
+      note = `「${seatName(seats, s.lastWordsPlayerId)}」正在发表遗言`;
+      break;
     default:
       note = null;
   }
@@ -957,6 +967,7 @@ function ActionButtons({
   onWitchSkip,
   onSignup,
   onReadyToVote,
+  onFinishLastWords,
 }: {
   s: ClassicWerewolfSnapshot;
   seats: readonly ClassicSeat[];
@@ -968,12 +979,21 @@ function ActionButtons({
   onWitchSkip: () => void;
   onSignup: (run: boolean) => void;
   onReadyToVote: () => void;
+  onFinishLastWords: () => void;
 }) {
   const me = s.myPlayerId;
   const aimName = seatName(seats, aim);
   switch (action.kind) {
     case 'none':
       return null;
+    case 'finish_last_words':
+      return (
+        <div className="flex justify-center">
+          <GoldButton testId="classic-finish-last-words-btn" onClick={onFinishLastWords} disabled={busy} icon={<Check className="size-4" />}>
+            发表完毕 · 结束遗言
+          </GoldButton>
+        </div>
+      );
     case 'sheriff_signup': {
       const running = s.sheriffCandidateIds.includes(me);
       return (

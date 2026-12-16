@@ -94,6 +94,10 @@ interface PublicRoom {
   readonly chatMessages: RoomChatMessage[];
   /** 本局智能陪玩私有内心独白（局内严格保密，仅在终局阶段公开用于赛后复盘）。 */
   readonly botThoughts: BotThoughtEntry[];
+  /** 当前对局开局时间戳（毫秒），用于跨局彻底隔离公屏上下文，避免旧局发言污染新局。 */
+  roundStartedAt: number;
+  /** 是否已完成过至少一局，用于再开新局时清空旧局公屏聊天。 */
+  hasCompletedRound: boolean;
   lastObservedPhase: string;
   /** 按成员 playerId 隔离的公屏发言滑动窗口时间戳（3 秒最多 5 条）。 */
   readonly chatTimestampsByPlayer: Map<string, number[]>;
@@ -245,6 +249,7 @@ export class PlatformRoomManager {
           if (!room) return false;
           return [...room.members.values()].some((m) => !m.isBot && m.isConnected);
         },
+        getRoundStartedAt: (roomCode) => this.rooms.get(roomCode)?.roundStartedAt ?? 0,
         executeBotGameCommand: (roomCode, botPlayerId, action, payload) =>
           this.executeBotGameCommand(roomCode, botPlayerId, action, payload),
         executeBotChat: (roomCode, botPlayerId, content) =>
@@ -691,6 +696,8 @@ export class PlatformRoomManager {
       mediaPolicy: { ...session.getMediaPolicy() },
       chatMessages: [],
       botThoughts: [],
+      roundStartedAt: 0,
+      hasCompletedRound: false,
       lastObservedPhase: session.getPhase(),
       chatTimestampsByPlayer: new Map<string, number[]>(),
       commandAcksByPlayer: new Map<string, Map<string, CachedCommandResult>>(),
@@ -1576,8 +1583,27 @@ export class PlatformRoomManager {
 
   private broadcastSnapshotsToRoom(room: PublicRoom): void {
     const currentPhase = room.session.getPhase();
-    if (room.lastObservedPhase === 'LOBBY' && currentPhase !== 'LOBBY') {
+    const prevPhase = room.lastObservedPhase;
+    const enteringActive =
+      (prevPhase === 'LOBBY' || TERMINAL_PHASES.has(prevPhase)) &&
+      currentPhase !== 'LOBBY' &&
+      !TERMINAL_PHASES.has(currentPhase);
+    const enteringLobbyFromGame = prevPhase !== 'LOBBY' && currentPhase === 'LOBBY';
+
+    if (TERMINAL_PHASES.has(currentPhase) || enteringLobbyFromGame) {
+      room.hasCompletedRound = true;
+    }
+    if (enteringLobbyFromGame) {
+      this.botManager?.onNewRound(room.roomCode);
+    }
+    if (enteringActive) {
+      room.roundStartedAt = Date.now();
       room.botThoughts.length = 0;
+      if (room.hasCompletedRound) {
+        // 再开新局时彻底清空上一局公屏聊天，杜绝旧局复盘与角色信息污染新一局
+        room.chatMessages.length = 0;
+      }
+      this.botManager?.onNewRound(room.roomCode);
     }
     room.lastObservedPhase = currentPhase;
     for (const member of room.members.values()) {

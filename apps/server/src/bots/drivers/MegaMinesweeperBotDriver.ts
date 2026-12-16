@@ -35,7 +35,9 @@ export class MegaMinesweeperBotDriver implements GameBotDriver {
     const me = g.players.find((p) => p.playerId === ctx.bot.playerId);
     if (!me) return;
 
-    const delay = this.nextDelay(ctx.bot.difficulty, me.stunnedUntil);
+    const roundStart = ctx.bridge.getRoundStartedAt(ctx.roomCode);
+    const openingGrace = roundStart > 0 ? Math.max(0, 2400 - (Date.now() - roundStart)) : 0;
+    const delay = Math.max(this.nextDelay(ctx.bot.difficulty, me.stunnedUntil), openingGrace);
     // 扫雷 PLAYING 期只推增量事件不推快照，由 scheduleIfIdle + takeStep 末尾自续约持续扫雷
     ctx.scheduleIfIdle(ctx.roomCode, `ms:${ctx.bot.playerId}`, delay, () => this.takeStep(ctx, g.roundId!));
   }

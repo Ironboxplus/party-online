@@ -132,6 +132,25 @@ describe('经典狼人杀', () => {
     expect(classicBeats(night, peace)[0]).toMatchObject({ speak: '天亮了，昨晚是平安夜', banner: { subtitle: '昨晚是平安夜' } });
   });
 
+  it('公投结果缓冲与遗言环节：展示公投结果横幅不重复播报，再切入遗言播报', () => {
+    const voting = { ...base, phase: 'DAY_VOTE' as const, dayNumber: 1 };
+    const result = {
+      ...voting,
+      phase: 'VOTE_RESULT' as const,
+      lastVoteSummaryZh: '公投结果：「丙」以 3 票被放逐！',
+    };
+    const resBeats = classicBeats(voting, result);
+    expect(speech(resBeats)).toEqual(['公投结果：「丙」以 3 票被放逐！']);
+    expect(banners(resBeats)).toEqual([
+      { theme: 'vote', title: '公投结果', subtitle: '公投结果：「丙」以 3 票被放逐！' },
+    ]);
+
+    const lastWords = { ...result, phase: 'LAST_WORDS' as const, lastWordsPlayerId: pid(2) };
+    const lwBeats = classicBeats(result, lastWords);
+    expect(speech(lwBeats)).toEqual(['请丙发表遗言']);
+    expect(banners(lwBeats)).toEqual([{ theme: 'vote', title: '遗言环节', subtitle: '请 丙 发表遗言' }]);
+  });
+
   it('猎人开枪：进入时暗红警示与播报，开枪带走人时枪响 + 屏震', () => {
     const dawn = { ...base, phase: 'DAWN_ANNOUNCE' as const, dayNumber: 1 };
     const shoot = { ...dawn, phase: 'HUNTER_SHOOT' as const, activeHunterPlayerId: pid(2) };
@@ -332,10 +351,18 @@ describe('你画我猜', () => {
     ],
   });
 
-  it('有人猜中：叮咚 + 金色飘字，不含题目', () => {
+  it('有人猜中：叮咚 + 金色飘字，不含题目（含最后一名猜中者直切揭晓的瞬间）', () => {
     const beats = drawGuessBeats(drawing, { ...drawing, guessedPlayerIds: [pid(2)] });
     expect(beats).toEqual([{ cue: 'guess_hit', impact: { tone: 'gold' }, pop: { text: '丙 猜中了！', tone: 'gold' } }]);
     expect(drawGuessBeats(drawing, { ...drawing, guessedPlayerIds: [P0] })[0]!.pop?.text).toBe('你猜中了！');
+    const lastHitReveal = drawGuessBeats(drawing, {
+      ...drawing,
+      phase: 'TURN_REVEAL',
+      guessedPlayerIds: [P0],
+      revealedWord: { id: 'w1', text: '大熊猫', category: 'animal' as never },
+    });
+    expect(lastHitReveal[0]).toEqual({ cue: 'guess_hit', impact: { tone: 'gold' }, pop: { text: '你猜中了！', tone: 'gold' } });
+    expect(speech(lastHitReveal)).toEqual(['本轮答案是大熊猫']);
   });
 
   it('画手视角的播报也绝不读出题目；揭晓阶段才读答案', () => {

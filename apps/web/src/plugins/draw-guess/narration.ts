@@ -11,8 +11,8 @@ export function drawGuessBeats(prev: DrawGuessSnapshot, next: DrawGuessSnapshot)
   const turnChanged = newRound || prev.turnIndex !== next.turnIndex;
   const phaseChanged = turnChanged || prev.phase !== next.phase;
 
-  // 本轮有人猜中（同一轮绘画期内新增的猜中者）
-  if (!turnChanged && next.phase === 'DRAWING') {
+  // 本轮有人猜中（包含最后一名猜中者直接切入 TURN_REVEAL 的瞬间，避免二人局猜中无反馈）
+  if (!turnChanged && (next.phase === 'DRAWING' || next.phase === 'TURN_REVEAL')) {
     const before = new Set(prev.guessedPlayerIds);
     const fresh = next.guessedPlayerIds.filter((pid) => !before.has(pid));
     if (fresh.length > 0) {
@@ -50,6 +50,11 @@ export function drawGuessBeats(prev: DrawGuessSnapshot, next: DrawGuessSnapshot)
           persona: 'party',
           interrupt: true,
           cue: 'ui_confirm',
+          banner: {
+            theme: 'quest_ok',
+            title: next.revealedWord ? `本轮答案：${next.revealedWord.text}` : '本轮揭晓',
+            subtitle: '即将进入下一轮',
+          },
         });
         break;
       case 'GAME_OVER': {

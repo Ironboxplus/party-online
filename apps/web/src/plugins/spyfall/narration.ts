@@ -24,9 +24,16 @@ export function spyfallBeats(prev: SpyfallSnapshot, next: SpyfallSnapshot): Stag
       tone: 'danger',
       cue: 'spy_alert',
       impact: { tone: 'red' },
+      banner: { theme: 'danger', title: '紧急指认', subtitle: `${now.accuserNickname} 指认 ${now.targetNickname}` },
     });
   } else if (accusationRejected) {
-    beats.push({ speak: '指认未通过，审讯继续', clips: ['sp_accuse_reject'], interrupt: true, cue: 'ui_tap' });
+    beats.push({
+      speak: '指认未通过，审讯继续',
+      clips: ['sp_accuse_reject'],
+      interrupt: true,
+      cue: 'ui_tap',
+      banner: { theme: 'quest_ok', title: '指认未通过', subtitle: '审讯继续' },
+    });
   }
 
   if (phaseChanged) {

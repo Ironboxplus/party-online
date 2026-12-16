@@ -147,6 +147,7 @@ export function classicSnapshot(extra: Partial<ClassicWerewolfSnapshot> = {}): C
     dawnSummaryZh: null,
     activeHunterPlayerId: null,
     activeSheriffTransferPlayerId: null,
+    lastWordsPlayerId: null,
     readyToVotePlayerIds: [],
     pkCandidateIds: [],
     votedPlayerIds: [],
