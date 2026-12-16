@@ -114,7 +114,14 @@ describe('经典狼人杀', () => {
   it('女巫步骤：前一步闭眼、女巫睁眼，配魔药冒泡', () => {
     const wolves = { ...base, phase: 'NIGHT' as const, dayNumber: 1, nightStep: 'WOLF_GUARD_SEER' as const };
     const witch = { ...wolves, nightStep: 'WITCH' as const };
-    expect(classicBeats(wolves, witch)).toEqual([{ speak: '狼人、守卫、预言家请闭眼。女巫请睁眼', tone: 'night', cue: 'potion_bubble' }]);
+    expect(classicBeats(wolves, witch)).toEqual([
+      {
+        speak: '狼人、守卫、预言家请闭眼。女巫请睁眼',
+        clips: ['cw_close_wgs', 'cw_wake_witch'],
+        tone: 'night',
+        cue: 'potion_bubble',
+      },
+    ]);
   });
 
   it('天亮公布：有出局 / 平安夜两种副标题，用服务端公布文案播报', () => {
@@ -229,7 +236,17 @@ describe('大屏扫雷', () => {
       delta({ action: 'mine_exploded', explosion: { idx: 0, row: 0, col: 0, playerId: P0, stunnedUntil: 15_000 } }),
       P0,
     );
-    expect(beats).toEqual([{ cue: 'mine_explode', impact: { tone: 'red', shake: true }, speak: '踩到地雷，眩晕5秒', interrupt: true, tone: 'danger' }]);
+    expect(beats).toEqual([
+      {
+        cue: 'mine_explode',
+        impact: { tone: 'red', shake: true },
+        speak: '踩到地雷，眩晕5秒',
+        dynamic: true,
+        persona: 'party',
+        interrupt: true,
+        tone: 'danger',
+      },
+    ]);
   });
 
   it('开局播报与冠军揭晓', () => {
