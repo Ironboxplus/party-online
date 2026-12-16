@@ -21,6 +21,12 @@ function chunkFor(id: string): string | undefined {
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  resolve: {
+    conditions: ['onnxruntime-web-use-extern-wasm'],
+  },
+  worker: {
+    format: 'es',
+  },
   server: {
     host: '127.0.0.1',
     port: 5173,

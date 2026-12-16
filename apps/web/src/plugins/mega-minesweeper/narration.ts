@@ -13,6 +13,8 @@ export function minesweeperBeats(prev: MegaMinesweeperSnapshot, next: MegaMinesw
       return [
         {
           speak: '扫雷竞技开始！',
+          clips: ['ms_start'],
+          persona: 'party',
           interrupt: true,
           cue: 'ui_confirm',
           banner: { theme: 'quest_ok', title: '扫雷竞技开始', subtitle: MINESWEEPER_MODE_SHORT_ZH[next.config.mode] },
@@ -45,6 +47,8 @@ export function minesweeperDeltaBeats(p: MegaMinesweeperDeltaEventPayload, myPla
           cue: 'mine_explode',
           impact: { tone: 'red', shake: true },
           speak: seconds ? `踩到地雷，眩晕${seconds}秒` : '踩到地雷',
+          dynamic: true,
+          persona: 'party',
           interrupt: true,
           tone: 'danger',
         },

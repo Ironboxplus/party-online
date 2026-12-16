@@ -3,6 +3,7 @@
 // 每款游戏的「快照前后对比 → StageBeat[]」写成纯函数（plugins/*/narration.ts），便于单测且不牵动舞台渲染。
 import { useEffect, useRef } from 'react';
 import { getGameAudio, type CueId, type NarrationTone } from './game-audio';
+import type { VoiceClipId, VoicePersona } from './voice-catalog';
 
 export type BannerTheme = 'night' | 'dawn' | 'vote' | 'danger' | 'quest_ok' | 'victory';
 export type FxTone = 'red' | 'gold' | 'blue';
@@ -61,6 +62,12 @@ export const popText = (pop: PopSpec) => dispatch({ kind: 'pop', id: ++fxSeq, po
 /** 一个舞台节拍：可同时带播报、音效、幕布、冲击闪光、礼花与浮字。 */
 export interface StageBeat {
   readonly speak?: string;
+  /** 第一层离线预烘焙 AI 语音片段（可按序拼接播放）。 */
+  readonly clips?: readonly VoiceClipId[];
+  /** 是否含玩家昵称等动态信息（优先走第二层端侧推理或 Edge 神经声线，再回退 clips 通用主句）。 */
+  readonly dynamic?: boolean;
+  /** 端侧推理声线角色。 */
+  readonly persona?: VoicePersona;
   /** 打断旧播报（同一批节拍里只有第一句会打断，其余顺序排队）。 */
   readonly interrupt?: boolean;
   readonly tone?: NarrationTone;
@@ -77,7 +84,15 @@ export interface StageBeat {
 function performBeat(b: StageBeat, interrupt: boolean) {
   const audio = getGameAudio();
   if (b.cue) audio.playCue(b.cue, b.cueStrength === undefined ? undefined : { strength: b.cueStrength });
-  if (b.speak) audio.speakNarrator(b.speak, { interrupt, tone: b.tone });
+  if (b.speak) {
+    audio.speakNarrator(b.speak, {
+      interrupt,
+      tone: b.tone,
+      clips: b.clips,
+      dynamic: b.dynamic,
+      persona: b.persona,
+    });
+  }
   if (b.banner) showBanner(b.banner);
   if (b.impact) flashImpact(b.impact);
   if (b.confetti) burstConfetti(b.confetti);
@@ -143,10 +158,21 @@ export function useCountdownTicks(endsAt: number | null, clockOffsetMs: number, 
 // ------------------------------------------------------------------ 通用结算节拍
 
 /** 阵营类游戏的胜负揭晓：won 为 null 表示观战者。 */
-export function verdictBeat(o: { readonly title: string; readonly speak: string; readonly subtitle?: string | null; readonly won: boolean | null }): StageBeat {
+export function verdictBeat(o: {
+  readonly title: string;
+  readonly speak: string;
+  readonly clips?: readonly VoiceClipId[];
+  readonly dynamic?: boolean;
+  readonly persona?: VoicePersona;
+  readonly subtitle?: string | null;
+  readonly won: boolean | null;
+}): StageBeat {
   const subtitle = o.subtitle ?? (o.won === null ? '对局结束' : o.won ? '你所在的阵营获胜' : '你所在的阵营落败');
   return {
     speak: o.speak,
+    ...(o.clips ? { clips: o.clips } : {}),
+    ...(o.dynamic ? { dynamic: true } : {}),
+    ...(o.persona ? { persona: o.persona } : {}),
     interrupt: true,
     tone: 'victory',
     cue: o.won === false ? 'defeat_toll' : 'victory_fanfare',
@@ -158,12 +184,22 @@ export function verdictBeat(o: { readonly title: string; readonly speak: string;
 /** 竞技类游戏的冠军揭晓（扫雷 / 泡泡龙 / 你画我猜）。 */
 export function championBeat(winners: readonly { readonly playerId: string; readonly nickname: string }[], myPlayerId: string): StageBeat {
   if (winners.length === 0) {
-    return { speak: '对局结束', interrupt: true, cue: 'ui_confirm', banner: { theme: 'victory', title: '对局结束', subtitle: '本局没有冠军' } };
+    return {
+      speak: '对局结束',
+      clips: ['draw_game'],
+      persona: 'party',
+      interrupt: true,
+      cue: 'ui_confirm',
+      banner: { theme: 'victory', title: '对局结束', subtitle: '本局没有冠军' },
+    };
   }
   const names = winners.map((w) => w.nickname).join('、');
   const mine = winners.some((w) => w.playerId === myPlayerId);
   return {
     speak: winners.length > 1 ? `对局结束，${names}并列冠军！` : `对局结束，冠军是${names}！`,
+    clips: [mine ? 'win_self' : 'win_other'],
+    dynamic: true,
+    persona: 'party',
     interrupt: true,
     tone: 'victory',
     cue: 'victory_fanfare',

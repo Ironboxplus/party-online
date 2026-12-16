@@ -157,6 +157,9 @@ function RoomShell({ socket, session, route, navigate }: { socket: PlatformSocke
   useChatArrivalCue(chatMessages, selfId);
   // 离房或对局回到大厅时立刻清掉未触发的延迟节拍与残留法官播报
   useEffect(() => {
+    if (isPlayableGameId(room.gameId)) getGameAudio().preloadGame(room.gameId);
+  }, [room.gameId]);
+  useEffect(() => {
     if (game.phase === 'LOBBY') {
       cancelPendingBeats();
       getGameAudio().stopNarration();

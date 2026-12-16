@@ -3,6 +3,12 @@
 import type { ClassicWerewolfSnapshot } from '@online/shared';
 import type { CueId } from '../../lib/game-audio';
 import { verdictBeat, type StageBeat } from '../../lib/stage-fx';
+import {
+  classicDayClip,
+  classicFirstStepCloseClip,
+  classicFirstStepWakeClip,
+  classicNightClip,
+} from '../../lib/voice-catalog';
 import { presentServerText } from '../../net/server-text';
 import { WINNER_ZH, myOutcome, type ClassicActionKind } from './view-model';
 
@@ -29,7 +35,15 @@ function dawnBeat(s: ClassicWerewolfSnapshot): StageBeat {
   const subtitle = dead.length === 0 ? '昨晚是平安夜' : `昨晚 ${dead.join('、')} 出局`;
   const summary = s.dawnSummaryZh ? presentServerText(s.dawnSummaryZh).trim() : '';
   const speak = summary ? (summary.startsWith('天亮') ? summary : `天亮了，${summary}`) : `天亮了，${subtitle}`;
-  return { speak, interrupt: true, tone: 'dawn', cue: 'dawn_break', banner: { theme: 'dawn', title: '天亮了', subtitle } };
+  return {
+    speak,
+    clips: [dead.length === 0 ? 'cw_dawn_peace' : 'cw_dawn_dead'],
+    dynamic: dead.length > 0,
+    interrupt: true,
+    tone: 'dawn',
+    cue: 'dawn_break',
+    banner: { theme: 'dawn', title: '天亮了', subtitle },
+  };
 }
 
 export function classicBeats(prev: ClassicWerewolfSnapshot, next: ClassicWerewolfSnapshot): StageBeat[] {
@@ -39,11 +53,27 @@ export function classicBeats(prev: ClassicWerewolfSnapshot, next: ClassicWerewol
 
   // 先报上一阶段的结果（投票小结、猎人枪响），再报新阶段——同批第一句打断旧台词，其余顺序排队
   if (!newRound && next.lastVoteSummaryZh && next.lastVoteSummaryZh !== prev.lastVoteSummaryZh) {
-    beats.push({ speak: presentServerText(next.lastVoteSummaryZh), interrupt: true, cue: 'vote_lock' });
+    beats.push({
+      speak: presentServerText(next.lastVoteSummaryZh),
+      clips: ['cw_vote_result'],
+      dynamic: true,
+      interrupt: true,
+      cue: 'vote_lock',
+    });
   }
   if (!newRound && prev.phase === 'HUNTER_SHOOT' && next.phase !== 'HUNTER_SHOOT') {
     const shot = newlyDead(prev, next);
-    if (shot.length > 0) beats.push({ cue: 'gunshot', impact: { tone: 'red', shake: true }, speak: `枪声响起，${shot.join('、')}被猎人带走`, interrupt: true, tone: 'danger' });
+    if (shot.length > 0) {
+      beats.push({
+        cue: 'gunshot',
+        impact: { tone: 'red', shake: true },
+        speak: `枪声响起，${shot.join('、')}被猎人带走`,
+        clips: ['cw_hunter_shot'],
+        dynamic: true,
+        interrupt: true,
+        tone: 'danger',
+      });
+    }
   }
 
   if (phaseChanged) {
@@ -51,6 +81,7 @@ export function classicBeats(prev: ClassicWerewolfSnapshot, next: ClassicWerewol
       case 'NIGHT':
         beats.push({
           speak: `第${next.dayNumber}夜，天黑请闭眼`,
+          clips: [classicNightClip(next.dayNumber)],
           interrupt: true,
           tone: 'night',
           cue: 'night_fall',
@@ -58,7 +89,13 @@ export function classicBeats(prev: ClassicWerewolfSnapshot, next: ClassicWerewol
         });
         break;
       case 'SHERIFF_ELECTION':
-        beats.push({ speak: '警长竞选开始，想当警长的玩家请上警', interrupt: true, cue: 'ui_confirm', banner: { theme: 'vote', title: '警长竞选', subtitle: '报名上警，竞选发言' } });
+        beats.push({
+          speak: '警长竞选开始，想当警长的玩家请上警',
+          clips: ['cw_sheriff_signup'],
+          interrupt: true,
+          cue: 'ui_confirm',
+          banner: { theme: 'vote', title: '警长竞选', subtitle: '报名上警，竞选发言' },
+        });
         break;
       case 'DAWN_ANNOUNCE':
         beats.push(dawnBeat(next));
@@ -66,6 +103,7 @@ export function classicBeats(prev: ClassicWerewolfSnapshot, next: ClassicWerewol
       case 'HUNTER_SHOOT':
         beats.push({
           speak: '猎人亮明身份，请开枪带走一名玩家',
+          clips: ['cw_hunter_wake'],
           interrupt: true,
           tone: 'danger',
           cue: 'spy_alert',
@@ -74,18 +112,36 @@ export function classicBeats(prev: ClassicWerewolfSnapshot, next: ClassicWerewol
         });
         break;
       case 'SHERIFF_TRANSFER':
-        beats.push({ speak: '警长请移交警徽', interrupt: true, cue: 'vote_lock', banner: { theme: 'vote', title: '警徽移交', subtitle: `${nameOf(next, next.activeSheriffTransferPlayerId) || '警长'} 正在决定` } });
+        beats.push({
+          speak: '警长请移交警徽',
+          clips: ['cw_sheriff_transfer'],
+          interrupt: true,
+          cue: 'vote_lock',
+          banner: { theme: 'vote', title: '警徽移交', subtitle: `${nameOf(next, next.activeSheriffTransferPlayerId) || '警长'} 正在决定` },
+        });
         break;
       case 'DAY_DISCUSS':
-        beats.push({ speak: `第${next.dayNumber}天，请依次发言`, interrupt: true, cue: 'ui_confirm' });
+        beats.push({
+          speak: `第${next.dayNumber}天，请依次发言`,
+          clips: [classicDayClip(next.dayNumber)],
+          interrupt: true,
+          cue: 'ui_confirm',
+        });
         break;
       case 'DAY_VOTE':
-        beats.push({ speak: '发言结束，请投票放逐你怀疑的玩家', interrupt: true, cue: 'vote_lock', banner: { theme: 'vote', title: '进入公投放逐', subtitle: '请投出你怀疑的玩家' } });
+        beats.push({
+          speak: '发言结束，请投票放逐你怀疑的玩家',
+          clips: ['cw_day_vote'],
+          interrupt: true,
+          cue: 'vote_lock',
+          banner: { theme: 'vote', title: '进入公投放逐', subtitle: '请投出你怀疑的玩家' },
+        });
         break;
       case 'PK_VOTE': {
         const alreadyAnnounced = !newRound && Boolean(next.lastVoteSummaryZh && next.lastVoteSummaryZh !== prev.lastVoteSummaryZh);
         beats.push({
           speak: alreadyAnnounced ? '请再次投票' : '出现平票，进入平票对决，请再次投票',
+          clips: [alreadyAnnounced ? 'cw_pk_short' : 'cw_pk_full'],
           interrupt: true,
           cue: 'vote_lock',
           banner: { theme: 'vote', title: '平票对决', subtitle: '只能在平票玩家之间投票' },
@@ -95,7 +151,15 @@ export function classicBeats(prev: ClassicWerewolfSnapshot, next: ClassicWerewol
       case 'GAME_OVER': {
         const over = next.gameOver;
         const title = over ? `${WINNER_ZH[over.winner]}！` : '对局结束';
-        beats.push(verdictBeat({ title, speak: title, subtitle: over ? presentServerText(over.winReasonZh) : null, won: myOutcome(next) }));
+        beats.push(
+          verdictBeat({
+            title,
+            speak: title,
+            clips: [over ? (over.winner === 'GOOD' ? 'onw_win_village' : 'onw_win_werewolf') : 'game_over'],
+            subtitle: over ? presentServerText(over.winReasonZh) : null,
+            won: myOutcome(next),
+          }),
+        );
         break;
       }
       case 'LOBBY':
@@ -106,16 +170,29 @@ export function classicBeats(prev: ClassicWerewolfSnapshot, next: ClassicWerewol
   // 夜晚子步骤（对全员公开）
   if (next.phase === 'NIGHT' && next.nightStep && (phaseChanged || prev.nightStep !== next.nightStep)) {
     if (next.nightStep === 'WOLF_GUARD_SEER') {
-      beats.push({ speak: `${firstStepRoles(next)}请睁眼`, tone: 'night', cue: 'wolf_howl', ...(phaseChanged ? { delayMs: FIRST_WAKE_DELAY_MS } : {}) });
+      beats.push({
+        speak: `${firstStepRoles(next)}请睁眼`,
+        clips: [classicFirstStepWakeClip(next.deck)],
+        tone: 'night',
+        cue: 'wolf_howl',
+        ...(phaseChanged ? { delayMs: FIRST_WAKE_DELAY_MS } : {}),
+      });
     } else {
-      const closing = !phaseChanged && prev.nightStep === 'WOLF_GUARD_SEER' ? `${firstStepRoles(next)}请闭眼。` : '';
-      beats.push({ speak: `${closing}女巫请睁眼`, tone: 'night', cue: 'potion_bubble', ...(phaseChanged ? { delayMs: FIRST_WAKE_DELAY_MS } : {}) });
+      const hasClose = !phaseChanged && prev.nightStep === 'WOLF_GUARD_SEER';
+      const closing = hasClose ? `${firstStepRoles(next)}请闭眼。` : '';
+      beats.push({
+        speak: `${closing}女巫请睁眼`,
+        clips: hasClose ? [classicFirstStepCloseClip(next.deck), 'cw_wake_witch'] : ['cw_wake_witch'],
+        tone: 'night',
+        cue: 'potion_bubble',
+        ...(phaseChanged ? { delayMs: FIRST_WAKE_DELAY_MS } : {}),
+      });
     }
   }
 
   // 警长竞选进入投票步
   if (next.phase === 'SHERIFF_ELECTION' && next.sheriffStep === 'VOTE' && (phaseChanged || prev.sheriffStep !== 'VOTE')) {
-    beats.push({ speak: '请投票选出警长', cue: 'vote_lock' });
+    beats.push({ speak: '请投票选出警长', clips: ['cw_sheriff_vote'], cue: 'vote_lock' });
   }
   return beats;
 }

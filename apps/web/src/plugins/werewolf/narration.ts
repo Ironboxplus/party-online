@@ -2,6 +2,7 @@
 // 只使用本人快照里已公开或本人可见的信息：夜晚日程与当前阶段对全员公开，结算结果在结算时对全员公开。
 import { NIGHT_PHASE_TO_ROLE, ROLE_DICTIONARY, TEAM_LABELS, type NightPhaseId, type WerewolfSnapshot } from '@online/shared';
 import { verdictBeat, type StageBeat } from '../../lib/stage-fx';
+import { oneNightCloseClip, oneNightWakeClip, type VoiceClipId } from '../../lib/voice-catalog';
 
 const roleOf = (id: NightPhaseId) => ROLE_DICTIONARY[NIGHT_PHASE_TO_ROLE[id]].nameZh;
 
@@ -15,17 +16,42 @@ export function werewolfVerdictTitle(s: WerewolfSnapshot): string {
   return `${r.winningTeams.map((t) => TEAM_LABELS[t]).join('与')}获胜！`;
 }
 
+function werewolfWinnerClips(s: WerewolfSnapshot): VoiceClipId[] {
+  const teams = s.resolutionResult?.winningTeams ?? [];
+  if (teams.length === 0) return ['onw_win_none'];
+  if (teams.length === 1) {
+    if (teams[0] === 'STRAT_TANNER') return ['onw_win_tanner'];
+    if (teams[0] === 'STRAT_WEREWOLF') return ['onw_win_werewolf'];
+    if (teams[0] === 'STRAT_VILLAGE') return ['onw_win_village'];
+  }
+  return ['onw_resolution_default'];
+}
+
 function resolutionBeats(s: WerewolfSnapshot): StageBeat[] {
   const r = s.resolutionResult;
-  if (!r) return [{ speak: '天亮结算，真相揭晓', interrupt: true, cue: 'ui_confirm' }];
+  if (!r) return [{ speak: '天亮结算，真相揭晓', clips: ['onw_resolution_default'], interrupt: true, cue: 'ui_confirm' }];
   const title = werewolfVerdictTitle(s);
+  const winClips = werewolfWinnerClips(s);
   const won = s.mySeatId ? r.winnerPlayerIds.includes(s.myPlayerId) : null;
-  const verdict = verdictBeat({ title, speak: title, won });
+  const verdict = verdictBeat({
+    title,
+    speak: title,
+    clips: winClips,
+    dynamic: r.winningTeams.length > 1,
+    won,
+  });
   if ((r.hunterKillChain?.length ?? 0) === 0) return [verdict];
   // 猎人连带出局：先枪响与屏震，揭晓幕布稍后落下
-  const { speak: _speak, interrupt: _interrupt, ...reveal } = verdict;
+  const { speak: _speak, interrupt: _interrupt, clips: _clips, ...reveal } = verdict;
   return [
-    { cue: 'gunshot', impact: { tone: 'red', shake: true }, speak: `猎人开枪带走一人。${title}`, interrupt: true, tone: 'danger' },
+    {
+      cue: 'gunshot',
+      impact: { tone: 'red', shake: true },
+      speak: `猎人开枪带走一人。${title}`,
+      clips: ['onw_hunter_shot', ...winClips],
+      interrupt: true,
+      tone: 'danger',
+    },
     { ...reveal, delayMs: 650 },
   ];
 }
@@ -39,6 +65,7 @@ export function werewolfBeats(prev: WerewolfSnapshot, next: WerewolfSnapshot): S
       case 'NIGHT':
         beats.push({
           speak: '天黑请闭眼',
+          clips: ['onw_night_fall'],
           interrupt: true,
           tone: 'night',
           cue: 'night_fall',
@@ -48,6 +75,7 @@ export function werewolfBeats(prev: WerewolfSnapshot, next: WerewolfSnapshot): S
       case 'DAY':
         beats.push({
           speak: '天亮了，请睁眼，开始自由讨论',
+          clips: ['onw_dawn'],
           interrupt: true,
           tone: 'dawn',
           cue: 'dawn_break',
@@ -57,6 +85,7 @@ export function werewolfBeats(prev: WerewolfSnapshot, next: WerewolfSnapshot): S
       case 'VOTING':
         beats.push({
           speak: '请投出你怀疑的对象',
+          clips: ['onw_voting'],
           interrupt: true,
           cue: 'vote_lock',
           banner: { theme: 'vote', title: '进入公投放逐', subtitle: '请投出你怀疑的对象' },
@@ -76,6 +105,7 @@ export function werewolfBeats(prev: WerewolfSnapshot, next: WerewolfSnapshot): S
     const before = !phaseChanged && prev.phase === 'NIGHT' ? prev.currentNightPhaseId : null;
     beats.push({
       speak: before ? `${roleOf(before)}请闭眼。${roleOf(step)}请睁眼` : `${roleOf(step)}请睁眼`,
+      clips: before ? [oneNightCloseClip(before), oneNightWakeClip(step)] : [oneNightWakeClip(step)],
       tone: 'night',
       cue: step === 'PHASE_WEREWOLVES' ? 'wolf_howl' : 'role_wake',
       ...(phaseChanged ? { delayMs: FIRST_WAKE_DELAY_MS } : {}),

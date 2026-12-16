@@ -27,15 +27,30 @@ export function drawGuessBeats(prev: DrawGuessSnapshot, next: DrawGuessSnapshot)
       case 'CHOOSING_WORD':
         beats.push({
           speak: next.isMyTurnToDraw ? '新一轮开始，轮到你作画，请选词' : `新一轮开始，请${next.currentDrawerNickname ?? '画手'}选词`,
+          clips: [next.isMyTurnToDraw ? 'dg_choose_me' : 'dg_choose_other'],
+          dynamic: !next.isMyTurnToDraw,
+          persona: 'party',
           interrupt: true,
           cue: 'role_wake',
         });
         break;
       case 'DRAWING':
-        beats.push({ speak: next.isMyTurnToDraw ? '开始作画' : '开始猜词', cue: 'ui_confirm' });
+        beats.push({
+          speak: next.isMyTurnToDraw ? '开始作画' : '开始猜词',
+          clips: [next.isMyTurnToDraw ? 'dg_draw_me' : 'dg_draw_other'],
+          persona: 'party',
+          cue: 'ui_confirm',
+        });
         break;
       case 'TURN_REVEAL':
-        beats.push({ speak: next.revealedWord ? `本轮答案是${next.revealedWord.text}` : '本轮结束', interrupt: true, cue: 'ui_confirm' });
+        beats.push({
+          speak: next.revealedWord ? `本轮答案是${next.revealedWord.text}` : '本轮结束',
+          clips: ['dg_reveal'],
+          dynamic: Boolean(next.revealedWord),
+          persona: 'party',
+          interrupt: true,
+          cue: 'ui_confirm',
+        });
         break;
       case 'GAME_OVER': {
         const top = next.scores.filter((x) => x.rank === 1);

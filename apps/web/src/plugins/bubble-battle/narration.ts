@@ -11,7 +11,16 @@ export function bubbleBeats(prev: BubbleBattleSnapshot, next: BubbleBattleSnapsh
   if (phaseChanged) {
     switch (next.phase) {
       case 'PLAYING':
-        return [{ speak: '火拼泡泡龙开始', interrupt: true, cue: 'ui_confirm', banner: { theme: 'quest_ok', title: '火拼泡泡龙', subtitle: '开战！' } }];
+        return [
+          {
+            speak: '火拼泡泡龙开始',
+            clips: ['bb_start'],
+            persona: 'party',
+            interrupt: true,
+            cue: 'ui_confirm',
+            banner: { theme: 'quest_ok', title: '火拼泡泡龙', subtitle: '开战！' },
+          },
+        ];
       case 'RESULT': {
         const winner = next.winnerPlayerId ? next.rankings.find((r) => r.playerId === next.winnerPlayerId) : undefined;
         return [championBeat(winner ? [winner] : [], next.myPlayerId)];
@@ -24,7 +33,18 @@ export function bubbleBeats(prev: BubbleBattleSnapshot, next: BubbleBattleSnapsh
   const before = prev.players.find((p) => p.playerId === prev.myPlayerId);
   const now = next.players.find((p) => p.playerId === next.myPlayerId);
   if (next.phase === 'PLAYING' && before?.alive && now && !now.alive) {
-    return [{ speak: '你的盘面被压满，已出局', interrupt: true, tone: 'danger', cue: 'defeat_toll', impact: { tone: 'red', shake: true }, pop: { text: '出局', tone: 'red' } }];
+    return [
+      {
+        speak: '你的盘面被压满，已出局',
+        clips: ['bb_eliminated'],
+        persona: 'party',
+        interrupt: true,
+        tone: 'danger',
+        cue: 'defeat_toll',
+        impact: { tone: 'red', shake: true },
+        pop: { text: '出局', tone: 'red' },
+      },
+    ];
   }
   return [];
 }

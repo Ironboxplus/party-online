@@ -7,12 +7,14 @@ import {
   createGameAudio,
   hasCue,
   loadAudioPrefs,
+  pickEdgeNaturalVoice,
   pickNarratorVoice,
   saveAudioPrefs,
   type NarrationLine,
   type SpeechDriver,
   type VoiceLike,
 } from '../src/lib/game-audio';
+import { createEdgeTtsRuntime } from '../src/lib/edge-tts-runtime';
 import type { KeyValueStorage } from '../src/net/credentials';
 
 function memoryStorage(init: Record<string, string> = {}): KeyValueStorage & { readonly data: Map<string, string> } {
@@ -112,15 +114,15 @@ afterEach(() => {
 });
 
 describe('声音偏好', () => {
-  it('默认开启法官语音与游戏音效，主音量 0.75', () => {
-    expect(DEFAULT_AUDIO_PREFS).toEqual({ voiceEnabled: true, sfxEnabled: true, volume: 0.75 });
+  it('默认开启法官语音与游戏音效，端侧本地扩展默认关闭，主音量 0.75', () => {
+    expect(DEFAULT_AUDIO_PREFS).toEqual({ voiceEnabled: true, sfxEnabled: true, volume: 0.75, edgeTtsEnabled: false });
     expect(loadAudioPrefs(memoryStorage())).toEqual(DEFAULT_AUDIO_PREFS);
   });
 
   it('读写往返；损坏或缺字段时回落默认值；音量钳在 0..1', () => {
     const storage = memoryStorage();
-    saveAudioPrefs(storage, { voiceEnabled: false, sfxEnabled: true, volume: 0.3 });
-    expect(loadAudioPrefs(storage)).toEqual({ voiceEnabled: false, sfxEnabled: true, volume: 0.3 });
+    saveAudioPrefs(storage, { voiceEnabled: false, sfxEnabled: true, volume: 0.3, edgeTtsEnabled: true });
+    expect(loadAudioPrefs(storage)).toEqual({ voiceEnabled: false, sfxEnabled: true, volume: 0.3, edgeTtsEnabled: true });
 
     expect(loadAudioPrefs(memoryStorage({ [AUDIO_PREFS_KEY]: '{坏掉的' }))).toEqual(DEFAULT_AUDIO_PREFS);
     expect(loadAudioPrefs(memoryStorage({ [AUDIO_PREFS_KEY]: JSON.stringify({ sfxEnabled: false }) }))).toEqual({ ...DEFAULT_AUDIO_PREFS, sfxEnabled: false });
@@ -191,10 +193,10 @@ describe('音效路由与节流', () => {
     expect(audio.playCue('chat_pop')).toBe(true);
   });
 
-  it('关闭游戏音效后不出声、也不创建音频上下文；重新打开时借这次点击解锁', () => {
+  it('关闭游戏音效与语音后不出声、也不创建音频上下文；重新打开时借这次点击解锁', () => {
     const { factory, calls } = fakeAudio();
-    const audio = createGameAudio({ storage: memoryStorage(), audioFactory: factory, speech: null });
-    audio.setPrefs({ sfxEnabled: false });
+    const audio = createGameAudio({ storage: memoryStorage(), audioFactory: factory, speech: null, fetchBuffer: null });
+    audio.setPrefs({ sfxEnabled: false, voiceEnabled: false });
     audio.unlock();
     expect(calls.created).toBe(0);
     expect(audio.playCue('ui_confirm')).toBe(false);
@@ -202,6 +204,61 @@ describe('音效路由与节流', () => {
     audio.setPrefs({ sfxEnabled: true });
     expect(calls.created).toBe(1);
     expect(audio.playCue('ui_confirm')).toBe(true);
+  });
+
+  it('真实音效缓冲命中时直接播放音频缓冲，未命中时自动降级合成', async () => {
+    const started: unknown[] = [];
+    const fakeBuf = { duration: 0.4 } as AudioBuffer;
+    const factory = (): AudioContext => {
+      const node = universalNode();
+      return new Proxy(
+        {},
+        {
+          get(_t, prop) {
+            if (prop === 'state') return 'running';
+            if (prop === 'currentTime') return 0;
+            if (prop === 'sampleRate') return 24000;
+            if (prop === 'destination') return node;
+            if (prop === 'resume') return () => Promise.resolve();
+            if (prop === 'createBuffer') return (_c: number, len: number) => ({ getChannelData: () => new Float32Array(len) });
+            if (prop === 'createBufferSource') {
+              return () => {
+                const src: { buffer: unknown; playbackRate: { value: number }; onended: (() => void) | null; connect: () => void; disconnect: () => void; start: () => void; stop: () => void } = {
+                  buffer: null,
+                  playbackRate: { value: 1 },
+                  onended: null,
+                  connect: () => undefined,
+                  disconnect: () => undefined,
+                  start: () => {
+                    started.push(src.buffer);
+                    queueMicrotask(() => src.onended?.());
+                  },
+                  stop: () => undefined,
+                };
+                return src;
+              };
+            }
+            return () => node;
+          },
+        },
+      ) as AudioContext;
+    };
+    const fetchedUrls: string[] = [];
+    const audio = createGameAudio({
+      storage: memoryStorage(),
+      audioFactory: factory,
+      speech: null,
+      fetchBuffer: async (url) => {
+        fetchedUrls.push(url);
+        return fakeBuf;
+      },
+      edgeTts: null,
+    });
+    audio.unlock();
+    audio.preloadGame('classic-werewolf');
+    await vi.waitFor(() => expect(fetchedUrls.some((u) => u.endsWith('/audio/sfx/night_fall.mp3'))).toBe(true));
+    expect(audio.playCue('night_fall')).toBe(true);
+    expect(started).toContain(fakeBuf);
   });
 
   it('上下文被挂起时静默跳过并尝试恢复', () => {
@@ -390,8 +447,207 @@ describe('普通话语音挑选', () => {
     expect(pickNarratorVoice([voice('Sin-ji', 'zh_HK')])?.lang).toBe('zh_HK');
   });
 
-  it('没有中文语音时返回空（交给浏览器按中文自行匹配）', () => {
+  it('没有中文语音时返回空（交给浏览器按中文自行匹配），且严格识别 Edge 云端神经语音', () => {
     expect(pickNarratorVoice([voice('Alex', 'en-US'), voice('Thomas', 'fr-FR')])).toBeNull();
     expect(pickNarratorVoice([])).toBeNull();
+    expect(
+      pickEdgeNaturalVoice([
+        voice('Microsoft Huihui - Chinese (Simplified)', 'zh-CN'),
+        voice('Microsoft Xiaoxiao Online (Natural) - Chinese (Mainland)', 'zh-CN'),
+      ])?.name,
+    ).toBe('Microsoft Xiaoxiao Online (Natural) - Chinese (Mainland)');
+    expect(pickEdgeNaturalVoice([voice('Microsoft Huihui - Chinese (Simplified)', 'zh-CN')])).toBeNull();
+  });
+
+  it('双层播报：固定句走第一层预烘焙片段；动态句在端侧就绪时优先端侧合成，否则回退预烘焙通用主句', async () => {
+    const fetchedClips: string[] = [];
+    const synthesized: string[] = [];
+    const playedSources: number[] = [];
+    const fakeBuf = { duration: 0.3 } as AudioBuffer;
+
+    const factory = (): AudioContext => {
+      const node = universalNode();
+      return new Proxy(
+        {},
+        {
+          get(_t, prop) {
+            if (prop === 'state') return 'running';
+            if (prop === 'currentTime') return 0;
+            if (prop === 'sampleRate') return 24000;
+            if (prop === 'destination') return node;
+            if (prop === 'resume') return () => Promise.resolve();
+            if (prop === 'createBuffer') {
+              return (_c: number, len: number) => ({
+                length: len,
+                getChannelData: () => new Float32Array(len),
+              });
+            }
+            if (prop === 'createBufferSource') {
+              return () => {
+                const src: { buffer: { length?: number } | null; onended: (() => void) | null; connect: () => void; disconnect: () => void; start: () => void; stop: () => void } = {
+                  buffer: null,
+                  onended: null,
+                  connect: () => undefined,
+                  disconnect: () => undefined,
+                  start: () => {
+                    playedSources.push(src.buffer?.length ?? 0);
+                    queueMicrotask(() => src.onended?.());
+                  },
+                  stop: () => undefined,
+                };
+                return src;
+              };
+            }
+            return () => node;
+          },
+        },
+      ) as AudioContext;
+    };
+
+    const fakeWorker = {
+      onmessage: null as ((ev: MessageEvent) => void) | null,
+      onerror: null as (() => void) | null,
+      postMessage(msg: { type: string; requestId?: number; text?: string }) {
+        if (msg.type === 'init') {
+          queueMicrotask(() => fakeWorker.onmessage?.({ data: { type: 'ready', backend: 'webgpu', cached: true } } as MessageEvent));
+        } else if (msg.type === 'synthesize' && msg.requestId !== undefined) {
+          synthesized.push(msg.text ?? '');
+          const pcm = new Float32Array(480);
+          queueMicrotask(() =>
+            fakeWorker.onmessage?.({ data: { type: 'audio', requestId: msg.requestId, pcm, sampleRate: 24000 } } as MessageEvent),
+          );
+        }
+      },
+      terminate: () => undefined,
+    };
+
+    const edgeTts = createEdgeTtsRuntime({
+      capabilities: { webnn: false, webgpu: true, wasm: true, supported: true, mobile: false, recommended: true, bestBackend: 'webgpu' },
+      workerFactory: () => fakeWorker as unknown as Worker,
+    });
+
+    const audio = createGameAudio({
+      storage: memoryStorage(),
+      audioFactory: factory,
+      speech: null,
+      fetchBuffer: async (url) => {
+        fetchedClips.push(url);
+        return fakeBuf;
+      },
+      edgeTts,
+    });
+    audio.unlock();
+
+    // 1. 固定台词顺序拼接第一层预烘焙片段
+    audio.speakNarrator('狼人请闭眼。预言家请睁眼', {
+      clips: ['onw_close_werewolves', 'onw_wake_seer'],
+    });
+    await vi.waitFor(() =>
+      expect(fetchedClips).toEqual(['/audio/voice/onw_close_werewolves.mp3', '/audio/voice/onw_wake_seer.mp3']),
+    );
+
+    // 2. 动态句在未开启端侧扩展时，自动播放第一层通用主句（绝不卡死）
+    audio.speakNarrator('天亮了，昨夜豆包出局', {
+      clips: ['cw_dawn_dead'],
+      dynamic: true,
+      interrupt: true,
+    });
+    await vi.waitFor(() => expect(fetchedClips).toContain('/audio/voice/cw_dawn_dead.mp3'));
+    expect(synthesized).toEqual([]);
+
+    // 3. 开启端侧扩展并就绪后，动态句优先走第二层端侧实时合成
+    audio.setPrefs({ edgeTtsEnabled: true });
+    await vi.waitFor(() => expect(edgeTts.getSnapshot().status).toBe('ready'));
+    audio.speakNarrator('第1轮任务，请队长林夕提名2人车队', {
+      clips: ['av_propose_1'],
+      dynamic: true,
+      interrupt: true,
+    });
+    await vi.waitFor(() => expect(synthesized).toEqual(['第1轮任务，请队长林夕提名2人车队']));
+    await vi.waitFor(() => expect(playedSources).toContain(480));
+  });
+
+  it('端侧合成失败或返回空时自动回退第一层预烘焙通用主句，且拉取失败仅冷却不过期拉黑', async () => {
+    const t = clock();
+    let failFirst = true;
+    const fetchedClips: string[] = [];
+    const fakeBuf = { duration: 0.25 } as AudioBuffer;
+    const factory = (): AudioContext => {
+      const node = universalNode();
+      return new Proxy(
+        {},
+        {
+          get(_t, prop) {
+            if (prop === 'state') return 'running';
+            if (prop === 'currentTime') return 0;
+            if (prop === 'sampleRate') return 24000;
+            if (prop === 'destination') return node;
+            if (prop === 'resume') return () => Promise.resolve();
+            if (prop === 'createBuffer') return (_c: number, len: number) => ({ getChannelData: () => new Float32Array(len) });
+            if (prop === 'createBufferSource') {
+              return () => {
+                const src: { buffer: unknown; onended: (() => void) | null; connect: () => void; disconnect: () => void; start: () => void; stop: () => void } = {
+                  buffer: null,
+                  onended: null,
+                  connect: () => undefined,
+                  disconnect: () => undefined,
+                  start: () => queueMicrotask(() => src.onended?.()),
+                  stop: () => undefined,
+                };
+                return src;
+              };
+            }
+            return () => node;
+          },
+        },
+      ) as AudioContext;
+    };
+
+    const brokenEdge = createEdgeTtsRuntime({
+      capabilities: { webnn: false, webgpu: true, wasm: true, supported: true, mobile: false, recommended: true, bestBackend: 'webgpu' },
+      workerFactory: () => {
+        const w = {
+          onmessage: null as ((ev: MessageEvent) => void) | null,
+          onerror: null as (() => void) | null,
+          postMessage(msg: { type: string; requestId?: number }) {
+            if (msg.type === 'init') {
+              queueMicrotask(() => w.onmessage?.({ data: { type: 'ready', backend: 'webgpu', cached: true } } as MessageEvent));
+            } else if (msg.type === 'synthesize' && msg.requestId !== undefined) {
+              queueMicrotask(() => w.onmessage?.({ data: { type: 'error', requestId: msg.requestId, messageZh: '推理失败' } } as MessageEvent));
+            }
+          },
+          terminate: () => undefined,
+        };
+        return w as unknown as Worker;
+      },
+    });
+
+    const audio = createGameAudio({
+      storage: memoryStorage(),
+      audioFactory: factory,
+      speech: null,
+      now: t.now,
+      edgeTts: brokenEdge,
+      fetchBuffer: async (url) => {
+        fetchedClips.push(url);
+        if (failFirst) {
+          failFirst = false;
+          return null;
+        }
+        return fakeBuf;
+      },
+    });
+    audio.unlock();
+    audio.setPrefs({ edgeTtsEnabled: true });
+    await vi.waitFor(() => expect(brokenEdge.getSnapshot().status).toBe('ready'));
+
+    // 第一次动态句：端侧失败 -> 回退 Tier 1，恰逢短暂断网失败
+    audio.speakNarrator('昨夜豆包出局', { clips: ['cw_dawn_dead'], dynamic: true, interrupt: true });
+    await vi.waitFor(() => expect(fetchedClips).toHaveLength(1));
+
+    // 冷却期过后再播同一片段：允许重新拉取并成功播放
+    t.advance(50_000);
+    audio.speakNarrator('昨夜林夕出局', { clips: ['cw_dawn_dead'], dynamic: true, interrupt: true });
+    await vi.waitFor(() => expect(fetchedClips).toHaveLength(2));
   });
 });
