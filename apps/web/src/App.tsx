@@ -142,18 +142,28 @@ function RoomShell({ socket, session, route, navigate }: { socket: PlatformSocke
     return directory;
   }, [dashboardMembers]);
 
-  const voice = useLiveKitVoice({
-    session,
-    policyCanPublishAudio: voicePolicy?.canPublishAudio ?? null,
-    userDesiredMicEnabled: !(me?.voiceMutedByUser ?? false),
-    onSetUserMuted: useCallback((muted: boolean) => void client.send({ event: 'set_voice_mute_preference', muted }), [client]),
-    memberDirectory,
-  });
-
   const meta = findGameCatalogEntry(room.gameId);
   const guideGameId: PlayableGameId | null = isPlayableGameId(room.gameId) ? room.gameId : null;
   const [guideOpen, setGuideOpen] = useState(false);
   const [chatOpen, setChatOpen] = useState(false);
+  const [chatInputFocused, setChatInputFocused] = useState(false);
+  const isTouchPointer =
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
+  const handleChatOpenChange = useCallback((next: boolean) => {
+    setChatOpen(next);
+    if (!next) setChatInputFocused(false);
+  }, []);
+
+  const voice = useLiveKitVoice({
+    session,
+    policyCanPublishAudio: voicePolicy?.canPublishAudio ?? null,
+    userDesiredMicEnabled: !(me?.voiceMutedByUser ?? false),
+    // 触屏手机聚焦公屏输入框时临时释放硬件麦克风，让系统输入法「语音转文字」不再因麦克风被占而报错
+    suspendMic: isTouchPointer && chatOpen && chatInputFocused,
+    onSetUserMuted: useCallback((muted: boolean) => void client.send({ event: 'set_voice_mute_preference', muted }), [client]),
+    memberDirectory,
+  });
+
   const chatUnread = useRoomChatUnread(chatMessages, selfId, chatOpen);
   useChatArrivalCue(chatMessages, selfId);
   // 离房或对局回到大厅时立刻清掉未触发的延迟节拍与残留法官播报
@@ -194,7 +204,8 @@ function RoomShell({ socket, session, route, navigate }: { socket: PlatformSocke
         messages={chatMessages}
         selfId={selfId}
         open={chatOpen}
-        onOpenChange={setChatOpen}
+        onOpenChange={handleChatOpenChange}
+        onInputFocusChange={setChatInputFocused}
         unread={chatUnread}
         muted={chatMuted}
         onSend={socket.sendRoomChat}

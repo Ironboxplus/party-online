@@ -5,7 +5,8 @@
 import * as Popover from '@radix-ui/react-popover';
 import type { RoomChatMessage } from '@online/shared';
 import { Ghost, MessageCircle, Moon, Send, VolumeX, X } from 'lucide-react';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
+import { createPortal } from 'react-dom';
 import { getGameAudio } from '../lib/game-audio';
 import type { ServerMuteCopy } from '../lib/media-policy-text';
 import { tintOf } from '../lib/player-colors';
@@ -57,6 +58,8 @@ export interface RoomChatPanelProps {
   readonly selfId: string | null;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
+  /** 输入框聚焦 / 失焦回调（用于手机端输入法语音转文字时临时让出通话麦克风）。 */
+  readonly onInputFocusChange?: (focused: boolean) => void;
   readonly unread: number;
   /** 本人被服务端禁言时的原因文案；null 表示可以发送。 */
   readonly muted: ServerMuteCopy | null;
@@ -64,32 +67,156 @@ export interface RoomChatPanelProps {
   readonly onSend: (content: string) => string | null;
 }
 
-export function RoomChatPanel({ messages, selfId, open, onOpenChange, unread, muted, onSend }: RoomChatPanelProps) {
+interface ViewportDock {
+  readonly narrow: boolean;
+  readonly keyboardOpen: boolean;
+  readonly top: number;
+  readonly height: number;
+}
+
+/** 监听手机端 visualViewport，输入法弹起时返回精确可视区域，让聊天框底部严丝合缝贴齐输入法顶端。 */
+function useMobileViewportDock(active: boolean): ViewportDock {
+  const read = (): ViewportDock => {
+    if (typeof window === 'undefined') return { narrow: false, keyboardOpen: false, top: 0, height: 0 };
+    const narrow = window.innerWidth < 768;
+    const vv = window.visualViewport;
+    if (!vv) return { narrow, keyboardOpen: false, top: 0, height: window.innerHeight };
+    const keyboardOpen = window.innerHeight - vv.height > 100;
+    return { narrow, keyboardOpen, top: vv.offsetTop, height: vv.height };
+  };
+
+  const [dock, setDock] = useState<ViewportDock>(read);
+
+  useEffect(() => {
+    if (!active || typeof window === 'undefined') return;
+    const sync = () => setDock(read());
+    sync();
+    const vv = window.visualViewport;
+    window.addEventListener('resize', sync);
+    vv?.addEventListener('resize', sync);
+    vv?.addEventListener('scroll', sync);
+    return () => {
+      window.removeEventListener('resize', sync);
+      vv?.removeEventListener('resize', sync);
+      vv?.removeEventListener('scroll', sync);
+    };
+  }, [active]);
+
+  return dock;
+}
+
+export function RoomChatPanel({ messages, selfId, open, onOpenChange, onInputFocusChange, unread, muted, onSend }: RoomChatPanelProps) {
+  const dock = useMobileViewportDock(open);
+
+  useEffect(() => {
+    if (!open) {
+      onInputFocusChange?.(false);
+      return;
+    }
+    if (!dock.narrow) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onOpenChange(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, dock.narrow, onOpenChange, onInputFocusChange]);
+
+  const handleFocusChange = (focused: boolean) => {
+    onInputFocusChange?.(focused);
+  };
+
+  // 窄屏手机直接用底部吸附抽屉（避免聚焦时在 Popover 与 Portal 间切换导致重挂载丢焦点/丢草稿）
+  const useMobileSheet = dock.narrow;
+
+  let mobileSheetStyle: CSSProperties | undefined;
+  if (open && useMobileSheet) {
+    if (dock.keyboardOpen && dock.height > 0) {
+      const panelHeight = Math.min(420, Math.max(180, Math.floor(dock.height - 8)));
+      const panelTop = Math.max(0, Math.round(dock.top + dock.height - panelHeight));
+      mobileSheetStyle = {
+        position: 'fixed',
+        left: 0,
+        right: 0,
+        top: `${panelTop}px`,
+        height: `${panelHeight}px`,
+      };
+    } else {
+      mobileSheetStyle = {
+        position: 'fixed',
+        left: 0,
+        right: 0,
+        bottom: 0,
+        maxHeight: 'min(440px, calc(100dvh - 80px))',
+      };
+    }
+  }
+
+  const triggerButton = (
+    <button
+      type="button"
+      data-testid="room-chat-toggle"
+      data-unread={unread}
+      aria-label={unread > 0 ? `房间公屏，${unread} 条未读` : '房间公屏'}
+      title="房间公屏"
+      onClick={useMobileSheet ? () => onOpenChange(!open) : undefined}
+      className={cn(
+        'glass relative grid size-[48px] shrink-0 place-items-center rounded-full text-ivory-100 shadow-[var(--shadow-float)] transition hover:text-ivory-50 active:scale-95',
+        open && 'ring-2 ring-gold/70',
+      )}
+    >
+      <MessageCircle className="size-[19px]" strokeWidth={2.2} />
+      {unread > 0 && (
+        <span
+          data-testid="room-chat-unread"
+          className="tabular absolute -right-0.5 -top-0.5 grid h-[18px] min-w-[18px] place-items-center rounded-full bg-bad px-1 font-mono text-[10px] font-bold text-ivory-50 ring-2 ring-base-950"
+        >
+          {unread > 9 ? '9+' : unread}
+        </span>
+      )}
+    </button>
+  );
+
+  if (useMobileSheet) {
+    return (
+      <>
+        {triggerButton}
+        {open &&
+          typeof document !== 'undefined' &&
+          createPortal(
+            <>
+              <div
+                className="fixed inset-0 z-[59] bg-black/35"
+                onClick={() => onOpenChange(false)}
+                aria-hidden
+              />
+              <div
+                data-testid="room-chat-panel"
+                style={mobileSheetStyle}
+                className={cn(
+                  'glass z-[60] flex w-full flex-col overflow-hidden rounded-t-2xl text-ivory-100 shadow-[var(--shadow-float)] outline-none',
+                  !dock.keyboardOpen && 'pb-[env(safe-area-inset-bottom)]',
+                )}
+              >
+                <ChatBody
+                  messages={messages}
+                  selfId={selfId}
+                  muted={muted}
+                  onSend={onSend}
+                  onClose={() => onOpenChange(false)}
+                  onInputFocusChange={handleFocusChange}
+                  viewportKey={dock.height}
+                />
+              </div>
+            </>,
+            document.body,
+          )}
+      </>
+    );
+  }
+
   return (
     <Popover.Root open={open} onOpenChange={onOpenChange}>
-      <Popover.Trigger asChild>
-        <button
-          type="button"
-          data-testid="room-chat-toggle"
-          data-unread={unread}
-          aria-label={unread > 0 ? `房间公屏，${unread} 条未读` : '房间公屏'}
-          title="房间公屏"
-          className={cn(
-            'glass relative grid size-[48px] shrink-0 place-items-center rounded-full text-ivory-100 shadow-[var(--shadow-float)] transition hover:text-ivory-50 active:scale-95',
-            open && 'ring-2 ring-gold/70',
-          )}
-        >
-          <MessageCircle className="size-[19px]" strokeWidth={2.2} />
-          {unread > 0 && (
-            <span
-              data-testid="room-chat-unread"
-              className="tabular absolute -right-0.5 -top-0.5 grid h-[18px] min-w-[18px] place-items-center rounded-full bg-bad px-1 font-mono text-[10px] font-bold text-ivory-50 ring-2 ring-base-950"
-            >
-              {unread > 9 ? '9+' : unread}
-            </span>
-          )}
-        </button>
-      </Popover.Trigger>
+      <Popover.Trigger asChild>{triggerButton}</Popover.Trigger>
       <Popover.Portal>
         <Popover.Content
           data-testid="room-chat-panel"
@@ -100,7 +227,15 @@ export function RoomChatPanel({ messages, selfId, open, onOpenChange, unread, mu
           onOpenAutoFocus={(e) => e.preventDefault()}
           className="glass z-50 flex max-h-[min(460px,calc(100dvh-140px))] w-[min(360px,calc(100vw-16px))] flex-col overflow-hidden rounded-2xl text-ivory-100 shadow-[var(--shadow-float)] outline-none"
         >
-          <ChatBody messages={messages} selfId={selfId} muted={muted} onSend={onSend} onClose={() => onOpenChange(false)} />
+          <ChatBody
+            messages={messages}
+            selfId={selfId}
+            muted={muted}
+            onSend={onSend}
+            onClose={() => onOpenChange(false)}
+            onInputFocusChange={handleFocusChange}
+            viewportKey={dock.height}
+          />
         </Popover.Content>
       </Popover.Portal>
     </Popover.Root>
@@ -113,26 +248,35 @@ function ChatBody({
   muted,
   onSend,
   onClose,
+  onInputFocusChange,
+  viewportKey,
 }: {
   messages: readonly RoomChatMessage[];
   selfId: string | null;
   muted: ServerMuteCopy | null;
   onSend: (content: string) => string | null;
   onClose: () => void;
+  onInputFocusChange: (focused: boolean) => void;
+  viewportKey: number;
 }) {
   const [draft, setDraft] = useState('');
   const listRef = useRef<HTMLOListElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const lastId = messages[messages.length - 1]?.id;
 
-  // 新消息到达或首次打开时滚到底部
+  // 新消息到达、首次打开或软键盘高度变化时滚到底部，保证最新发言紧贴输入框上方
   useLayoutEffect(() => {
     const el = listRef.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [lastId]);
+  }, [lastId, viewportKey]);
 
   useEffect(() => {
-    if (!muted) inputRef.current?.focus({ preventScroll: true });
+    if (muted) return;
+    // 仅桌面宽屏打开时自动聚焦；手机端等用户点输入框再弹键盘，避免挡住舞台
+    const isDesktop = typeof window !== 'undefined' && window.innerWidth >= 768;
+    if (isDesktop) {
+      inputRef.current?.focus({ preventScroll: true });
+    }
   }, [muted]);
 
   const canSend = !muted && draft.trim().length > 0;
@@ -197,6 +341,8 @@ function ChatBody({
           aria-label="公屏消息"
           enterKeyHint="send"
           autoComplete="off"
+          onFocus={() => onInputFocusChange(true)}
+          onBlur={() => onInputFocusChange(false)}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
@@ -204,7 +350,7 @@ function ChatBody({
               submit();
             }
           }}
-          className="h-10 min-w-0 flex-1 rounded-xl bg-base-950/80 px-3 text-[14px] text-ivory-50 outline-none ring-1 ring-ivory-200/15 transition placeholder:text-ivory-200/35 focus:ring-2 focus:ring-gold disabled:opacity-60"
+          className="h-10 min-w-0 flex-1 rounded-xl bg-base-950/80 px-3 text-[16px] text-ivory-50 outline-none ring-1 ring-ivory-200/15 transition placeholder:text-ivory-200/35 focus:ring-2 focus:ring-gold disabled:opacity-60 md:text-[14px]"
         />
         {draft.length > ROOM_CHAT_MAX_LENGTH - 40 && (
           <span className="tabular shrink-0 font-mono text-[11px] text-warn">{ROOM_CHAT_MAX_LENGTH - draft.length}</span>
@@ -214,6 +360,7 @@ function ChatBody({
           data-testid="room-chat-send"
           aria-label="发送"
           disabled={!canSend}
+          onPointerDown={(e) => e.preventDefault()}
           onClick={submit}
           className="grid size-10 shrink-0 place-items-center rounded-xl bg-gold text-base-950 transition hover:brightness-110 active:scale-95 disabled:bg-ivory-200/10 disabled:text-ivory-200/40 disabled:active:scale-100"
         >

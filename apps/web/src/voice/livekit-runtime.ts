@@ -75,6 +75,7 @@ export function createLiveKitSession(events: LiveKitSessionEvents): LiveKitSessi
   const room = new Room({
     adaptiveStream: true,
     dynacast: true,
+    stopLocalTrackOnUnpublish: true,
     audioCaptureDefaults: { ...LOW_LATENCY_VOICE_PROFILE.audioCapture },
     publishDefaults: {
       dtx: LOW_LATENCY_VOICE_PROFILE.audioPublish.dtx,
@@ -145,7 +146,13 @@ export function createLiveKitSession(events: LiveKitSessionEvents): LiveKitSessi
     isMicrophoneEnabled: () => room.localParticipant.isMicrophoneEnabled,
     async setMicrophoneEnabled(enabled) {
       if (!enabled) {
-        await room.localParticipant.setMicrophoneEnabled(false);
+        // 真正停止并取消发布底层硬件麦克风轨道，释放系统录音独占权，避免手机输入法「语音转文字」报麦克风被占用
+        const pub = publication();
+        if (pub?.track) {
+          await room.localParticipant.unpublishTrack(pub.track, true);
+        } else {
+          await room.localParticipant.setMicrophoneEnabled(false);
+        }
         return;
       }
       try {

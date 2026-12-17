@@ -49,6 +49,8 @@ export interface UseLiveKitVoiceParams {
   readonly policyCanPublishAudio: boolean | null;
   /** 用户本人开麦意愿（服务端成员字段 voiceMutedByUser 取反）。 */
   readonly userDesiredMicEnabled: boolean;
+  /** 临时让出硬件麦克风（例如手机端聚焦公屏输入框使用输入法语音转文字时），不改写服务端闭麦意愿。 */
+  readonly suspendMic?: boolean;
   /** 把用户开 / 闭麦意愿同步给服务端。 */
   readonly onSetUserMuted: (muted: boolean) => void;
   /** 房间成员表：LiveKit identity（playerId）→ 中文昵称与固定身份色，用于把每条音轨关联到具体玩家。 */
@@ -136,7 +138,7 @@ function fileStamp(d: Date): string {
 }
 
 export function useLiveKitVoice(params: UseLiveKitVoiceParams): LiveKitVoice {
-  const { session, policyCanPublishAudio, userDesiredMicEnabled, onSetUserMuted, memberDirectory } = params;
+  const { session, policyCanPublishAudio, userDesiredMicEnabled, suspendMic = false, onSetUserMuted, memberDirectory } = params;
   const roomCode = session?.roomCode ?? null;
   const playerId = session?.playerId ?? null;
   const recoveryToken = session?.recoveryToken ?? null;
@@ -175,6 +177,8 @@ export function useLiveKitVoice(params: UseLiveKitVoiceParams): LiveKitVoice {
   directoryRef.current = memberDirectory;
   const policyRef = useRef(policyCanPublishAudio);
   policyRef.current = policyCanPublishAudio;
+  const suspendMicRef = useRef(suspendMic);
+  suspendMicRef.current = suspendMic;
 
   /** 按 identity 补上成员昵称与身份色（成员表随房间快照更新，采样时读取最新值）。 */
   const withMember = useCallback((r: TrackStatsReport): TrackStatsReport => {
@@ -198,7 +202,7 @@ export function useLiveKitVoice(params: UseLiveKitVoiceParams): LiveKitVoice {
         micDirty.current = false;
         const s = sessionRef.current;
         if (!s || !s.isConnected()) break;
-        const want = obsRef.current.serverCanPublish && obsRef.current.userDesiredMicEnabled;
+        const want = !suspendMicRef.current && obsRef.current.serverCanPublish && obsRef.current.userDesiredMicEnabled;
         if (s.isMicrophoneEnabled() === want) continue;
         try {
           await s.setMicrophoneEnabled(want);
@@ -241,6 +245,10 @@ export function useLiveKitVoice(params: UseLiveKitVoiceParams): LiveKitVoice {
     dispatch({ type: 'USER_MIC_INTENT_CHANGED', enabled: userDesiredMicEnabled });
     void reconcileMic();
   }, [userDesiredMicEnabled, dispatch, reconcileMic]);
+
+  useEffect(() => {
+    void reconcileMic();
+  }, [suspendMic, reconcileMic]);
 
   // ---------------------------------------------------------------- 网络 / 可见性 / 宽限期计时
 
