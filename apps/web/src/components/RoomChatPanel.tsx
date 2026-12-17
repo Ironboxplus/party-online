@@ -70,25 +70,45 @@ export interface RoomChatPanelProps {
 interface ViewportDock {
   readonly narrow: boolean;
   readonly keyboardOpen: boolean;
+  /** 是否属于 iOS Safari 这类只缩 visualViewport 不缩 layout viewport 的模式。 */
+  readonly visualOnly: boolean;
   readonly top: number;
   readonly height: number;
 }
 
-/** 监听手机端 visualViewport，输入法弹起时返回精确可视区域，让聊天框底部严丝合缝贴齐输入法顶端。 */
+/** 监听手机端 visualViewport 与基准视口高度，输入法弹起时返回精确可视区域，让聊天框底部严丝合缝贴齐输入法顶端。 */
 function useMobileViewportDock(active: boolean): ViewportDock {
+  const baselineHeightRef = useRef(0);
+
   const read = (): ViewportDock => {
-    if (typeof window === 'undefined') return { narrow: false, keyboardOpen: false, top: 0, height: 0 };
+    if (typeof window === 'undefined') {
+      return { narrow: false, keyboardOpen: false, visualOnly: false, top: 0, height: 0 };
+    }
     const narrow = window.innerWidth < 768;
     const vv = window.visualViewport;
-    if (!vv) return { narrow, keyboardOpen: false, top: 0, height: window.innerHeight };
-    const keyboardOpen = window.innerHeight - vv.height > 100;
-    return { narrow, keyboardOpen, top: vv.offsetTop, height: vv.height };
+    const currentHeight = vv ? vv.height : window.innerHeight;
+    if (!active || currentHeight > baselineHeightRef.current) {
+      baselineHeightRef.current = Math.max(window.innerHeight, currentHeight);
+    }
+    const visualOnly = Boolean(vv && window.innerHeight - vv.height > 100);
+    const resizedLayout = baselineHeightRef.current - currentHeight > 100;
+    return {
+      narrow,
+      keyboardOpen: visualOnly || resizedLayout,
+      visualOnly,
+      top: vv ? vv.offsetTop : 0,
+      height: currentHeight,
+    };
   };
 
   const [dock, setDock] = useState<ViewportDock>(read);
 
   useEffect(() => {
-    if (!active || typeof window === 'undefined') return;
+    if (!active || typeof window === 'undefined') {
+      baselineHeightRef.current = 0;
+      return;
+    }
+    baselineHeightRef.current = Math.max(window.innerHeight, window.visualViewport?.height ?? 0);
     const sync = () => setDock(read());
     sync();
     const vv = window.visualViewport;
@@ -107,6 +127,8 @@ function useMobileViewportDock(active: boolean): ViewportDock {
 
 export function RoomChatPanel({ messages, selfId, open, onOpenChange, onInputFocusChange, unread, muted, onSend }: RoomChatPanelProps) {
   const dock = useMobileViewportDock(open);
+  const sheetRef = useRef<HTMLDivElement>(null);
+  const toggleRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     if (!open) {
@@ -117,42 +139,63 @@ export function RoomChatPanel({ messages, selfId, open, onOpenChange, onInputFoc
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onOpenChange(false);
     };
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (sheetRef.current?.contains(target) || toggleRef.current?.contains(target)) return;
+      onOpenChange(false);
+    };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    document.addEventListener('pointerdown', onPointerDown);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      document.removeEventListener('pointerdown', onPointerDown);
+    };
   }, [open, dock.narrow, onOpenChange, onInputFocusChange]);
 
   const handleFocusChange = (focused: boolean) => {
     onInputFocusChange?.(focused);
   };
 
-  // 窄屏手机直接用底部吸附抽屉（避免聚焦时在 Popover 与 Portal 间切换导致重挂载丢焦点/丢草稿）
+  // 窄屏手机用独立浮层，未弹键盘时浮在底栏上方不遮挡开关；弹出软键盘时原地贴齐输入法顶端（零重挂载不丢焦点）
   const useMobileSheet = dock.narrow;
 
   let mobileSheetStyle: CSSProperties | undefined;
   if (open && useMobileSheet) {
     if (dock.keyboardOpen && dock.height > 0) {
       const panelHeight = Math.min(420, Math.max(180, Math.floor(dock.height - 8)));
-      const panelTop = Math.max(0, Math.round(dock.top + dock.height - panelHeight));
-      mobileSheetStyle = {
-        position: 'fixed',
-        left: 0,
-        right: 0,
-        top: `${panelTop}px`,
-        height: `${panelHeight}px`,
-      };
+      if (dock.visualOnly) {
+        const panelTop = Math.max(0, Math.round(dock.top + dock.height - panelHeight));
+        mobileSheetStyle = {
+          position: 'fixed',
+          left: 0,
+          right: 0,
+          top: `${panelTop}px`,
+          height: `${panelHeight}px`,
+        };
+      } else {
+        mobileSheetStyle = {
+          position: 'fixed',
+          left: 0,
+          right: 0,
+          bottom: 0,
+          height: `${panelHeight}px`,
+        };
+      }
     } else {
       mobileSheetStyle = {
         position: 'fixed',
-        left: 0,
-        right: 0,
-        bottom: 0,
-        maxHeight: 'min(440px, calc(100dvh - 80px))',
+        left: '8px',
+        right: '8px',
+        bottom: 'calc(72px + env(safe-area-inset-bottom))',
+        maxHeight: 'min(440px, calc(100dvh - 140px))',
       };
     }
   }
 
   const triggerButton = (
     <button
+      ref={toggleRef}
       type="button"
       data-testid="room-chat-toggle"
       data-unread={unread}
@@ -183,31 +226,25 @@ export function RoomChatPanel({ messages, selfId, open, onOpenChange, onInputFoc
         {open &&
           typeof document !== 'undefined' &&
           createPortal(
-            <>
-              <div
-                className="fixed inset-0 z-[59] bg-black/35"
-                onClick={() => onOpenChange(false)}
-                aria-hidden
+            <div
+              ref={sheetRef}
+              data-testid="room-chat-panel"
+              style={mobileSheetStyle}
+              className={cn(
+                'glass z-[60] flex flex-col overflow-hidden text-ivory-100 shadow-[var(--shadow-float)] outline-none',
+                dock.keyboardOpen ? 'w-full rounded-t-2xl' : 'rounded-2xl',
+              )}
+            >
+              <ChatBody
+                messages={messages}
+                selfId={selfId}
+                muted={muted}
+                onSend={onSend}
+                onClose={() => onOpenChange(false)}
+                onInputFocusChange={handleFocusChange}
+                viewportKey={dock.height}
               />
-              <div
-                data-testid="room-chat-panel"
-                style={mobileSheetStyle}
-                className={cn(
-                  'glass z-[60] flex w-full flex-col overflow-hidden rounded-t-2xl text-ivory-100 shadow-[var(--shadow-float)] outline-none',
-                  !dock.keyboardOpen && 'pb-[env(safe-area-inset-bottom)]',
-                )}
-              >
-                <ChatBody
-                  messages={messages}
-                  selfId={selfId}
-                  muted={muted}
-                  onSend={onSend}
-                  onClose={() => onOpenChange(false)}
-                  onInputFocusChange={handleFocusChange}
-                  viewportKey={dock.height}
-                />
-              </div>
-            </>,
+            </div>,
             document.body,
           )}
       </>
