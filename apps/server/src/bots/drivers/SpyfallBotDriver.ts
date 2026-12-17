@@ -21,6 +21,16 @@ function asSpyfall(game: Record<string, unknown>): SpyfallSnapshot | null {
     : null;
 }
 
+function spyfallRulesManual(playerCount: number): string {
+  const passRule = playerCount <= 3 ? '3人局需其余2人全同意' : '4人以上需非被指认者严格过半同意';
+  return [
+    `【谁是间谍规则】本局共 ${playerCount} 人，其中1名间谍、其余全为平民。`,
+    '秘密信息：所有平民共享同一个秘密地点和各自职业；间谍不知道真实地点，但能看到全部候选地点列表。',
+    '问答守则：大家轮流互相提问与回答；平民既要证明自己懂这个地点，又**绝不能直接说出地点名或过于直白的词**让间谍听出来；间谍要自然伪装并从对话中反推地点。',
+    `指认与胜负：审讯期每人限发起1次指认（${passRule}）；**指认错好人或终局投票平票，间谍直接获胜！**抓中真间谍后，间谍还有最后一次猜地点反杀机会（猜中则间谍逆转胜，猜错好人胜）。`,
+  ].join('\n');
+}
+
 export class SpyfallBotDriver implements GameBotDriver {
   readonly gameId = 'spyfall' as const;
   private readonly ledger = new RoomActionLedger();
@@ -116,6 +126,7 @@ export class SpyfallBotDriver implements GameBotDriver {
     if (!g || g.roundId !== roundId || (g.phase !== 'DISCUSSING' && g.phase !== 'ACCUSING' && g.phase !== 'FINAL_VOTE')) return;
 
     const others = shuffleCopy(snap!.room.members.filter((m) => m.playerId !== ctx.bot.playerId));
+    const rules = spyfallRulesManual(snap!.room.members.length);
     const roleHint =
       g.myRole === 'SPY'
         ? `你是间谍（不知道真实地点，候选地点包括：${g.candidateLocations.map((l) => l.nameZh).join('、')}）。回答要含糊合理，从别人话里套出真实地点，绝不暴露自己是间谍！`
@@ -123,7 +134,7 @@ export class SpyfallBotDriver implements GameBotDriver {
 
     const actionHint =
       g.phase === 'DISCUSSING' && !g.myAccusationUsed
-        ? '如果你非常确定某人是间谍，可填 accuseNickname 发起指认（平时留 null）'
+        ? '仅当你非常确定某人是间谍（记住指认错好人间谍会直接胜！）才填 accuseNickname 发起指认，平时留 null'
         : g.phase === 'FINAL_VOTE'
           ? '可投票或改投 targetNickname'
           : '无额外选项';
@@ -136,17 +147,20 @@ export class SpyfallBotDriver implements GameBotDriver {
     const ownHint =
       formatOwnRoundHistory(snap!, ctx.bot.playerId, roundStart) ||
       this.gate.formatOwnSpokenHint(ctx.roomCode, phaseKey, ctx.bot.playerId);
+    const accInfo = g.activeAccusation
+      ? `\n当前紧急指认：「${g.activeAccusation.accuserNickname}」指认「${g.activeAccusation.targetNickname}」（当前赞成${g.activeAccusation.agreedPlayerIds.length}票/反对${g.activeAccusation.disagreedPlayerIds.length}票）。`
+      : '';
 
     const res = await ctx.llm.completeJson({
       difficulty: ctx.bot.difficulty,
       systemPrompt: buildReactiveSystemPrompt(
         ctx.bot,
-        `你在玩「谁是间谍」。${roleHint}`,
+        `${rules}\n${roleHint}`,
         actionHint,
         ',"accuseNickname":null或"指认昵称","targetNickname":null或"终局投票昵称"',
       ),
       userPrompt:
-        `阶段：${g.phase}，其他玩家：${others.map((m) => m.nickname).join('、')}。\n公屏：\n${formatRecentChat(snap!, 12, roundStart, ctx.bot.playerId)}${ownHint}\n` +
+        `阶段：${g.phase === 'DISCUSSING' ? '自由审讯' : g.phase === 'ACCUSING' ? '紧急指认表决' : '终局投票'}，其他玩家：${others.map((m) => m.nickname).join('、')}。${accInfo}\n公屏：\n${formatRecentChat(snap!, 18, roundStart, ctx.bot.playerId)}${ownHint}\n` +
         (triggerMsg
           ? `刚刚「${triggerMsg.nickname}」说：“${triggerMsg.content}”。请自主决定回答、反问、发起指认或沉默观察。`
           : '刚进入审讯，请挑一位玩家问一个巧妙的问题，或选择先沉默听别人说。'),
@@ -203,11 +217,25 @@ export class SpyfallBotDriver implements GameBotDriver {
     if (!g || g.roundId !== roundId || g.phase !== 'ACCUSING' || !g.activeAccusation) return;
     const acc = g.activeAccusation;
     const roundStart = ctx.bridge.getRoundStartedAt(ctx.roomCode);
+    const rules = spyfallRulesManual(snap!.room.members.length);
     const res = await ctx.llm.completeJson({
       difficulty: ctx.bot.difficulty,
-      systemPrompt: `${personaHeaderZh(ctx.bot)} 「${acc.accuserNickname}」指认「${acc.targetNickname}」是间谍，你是否赞成？只输出 JSON：{"thought":"理由","agree":true或false}`,
-      userPrompt: `我的身份：${g.myRole}。公屏：\n${formatRecentChat(snap!, 10, roundStart, ctx.bot.playerId)}`,
+      systemPrompt: `${personaHeaderZh(ctx.bot)}\n${rules}\n「${acc.accuserNickname}」指认「${acc.targetNickname}」是间谍，你是否赞成？（注意：指认错好人间谍会直接获胜；如果你是间谍且被指认者是好人，通常应投赞成嫁祸！）只输出 JSON：{"thought":"理由","agree":true或false}`,
+      userPrompt: `我的身份：${g.myRole === 'SPY' ? '间谍' : `平民（地点:${g.myLocation?.nameZh ?? ''}，职业:${g.myOccupationZh ?? ''}）`}。公屏：\n${formatRecentChat(snap!, 16, roundStart, ctx.bot.playerId)}`,
     });
+    const afterSnap = ctx.bridge.getPrivateSnapshot(ctx.roomCode, ctx.bot.playerId);
+    const ag = afterSnap ? asSpyfall(afterSnap.game) : null;
+    if (
+      !ag ||
+      ag.roundId !== roundId ||
+      ag.phase !== 'ACCUSING' ||
+      !ag.activeAccusation ||
+      ag.activeAccusation.accuserPlayerId !== acc.accuserPlayerId ||
+      ag.activeAccusation.targetPlayerId !== acc.targetPlayerId ||
+      ag.activeAccusation.endsAt !== acc.endsAt
+    ) {
+      return;
+    }
     if (typeof res?.thought === 'string') ctx.bridge.recordBotThought(ctx.roomCode, ctx.bot.playerId, '指认表决', res.thought);
     const agree = typeof res?.agree === 'boolean' ? res.agree : g.myRole === 'SPY' ? true : Math.random() < 0.5;
     ctx.bridge.executeBotGameCommand(ctx.roomCode, ctx.bot.playerId, 'cast_accusation_vote', { roundId, agree });
@@ -221,11 +249,15 @@ export class SpyfallBotDriver implements GameBotDriver {
     if (others.length === 0) return;
 
     const roundStart = ctx.bridge.getRoundStartedAt(ctx.roomCode);
+    const rules = spyfallRulesManual(snap!.room.members.length);
     const res = await ctx.llm.completeJson({
       difficulty: ctx.bot.difficulty,
-      systemPrompt: `${personaHeaderZh(ctx.bot)} 谁是间谍终局投票，请选择你认为最像间谍的人。只输出 JSON：{"thought":"理由","targetNickname":"昵称"}`,
-      userPrompt: `我的身份：${g.myRole}。候选人：${others.map((m) => m.nickname).join('、')}。\n公屏：\n${formatRecentChat(snap!, 12, roundStart, ctx.bot.playerId)}`,
+      systemPrompt: `${personaHeaderZh(ctx.bot)}\n${rules}\n谁是间谍终局投票（平票或投错好人都会让间谍获胜），请选择你认为最像间谍的人。只输出 JSON：{"thought":"理由","targetNickname":"昵称"}`,
+      userPrompt: `我的身份：${g.myRole === 'SPY' ? '间谍' : `平民（地点:${g.myLocation?.nameZh ?? ''}，职业:${g.myOccupationZh ?? ''}）`}。候选人：${others.map((m) => m.nickname).join('、')}。\n公屏：\n${formatRecentChat(snap!, 18, roundStart, ctx.bot.playerId)}`,
     });
+    const afterSnap = ctx.bridge.getPrivateSnapshot(ctx.roomCode, ctx.bot.playerId);
+    const ag = afterSnap ? asSpyfall(afterSnap.game) : null;
+    if (!ag || ag.roundId !== roundId || ag.phase !== 'FINAL_VOTE' || ag.myFinalVoteTargetId) return;
     if (typeof res?.thought === 'string') ctx.bridge.recordBotThought(ctx.roomCode, ctx.bot.playerId, '终局指认', res.thought);
     const tid = resolvePlayerId(res?.targetNickname, others) ?? pickRandom(others)!.playerId;
     ctx.bridge.executeBotGameCommand(ctx.roomCode, ctx.bot.playerId, 'submit_final_vote', { roundId, targetPlayerId: tid });
@@ -237,11 +269,15 @@ export class SpyfallBotDriver implements GameBotDriver {
     if (!g || g.roundId !== roundId || g.phase !== 'SPY_LAST_GUESS' || g.myRole !== 'SPY') return;
     const locs = shuffleCopy(g.candidateLocations);
     const roundStart = ctx.bridge.getRoundStartedAt(ctx.roomCode);
+    const rules = spyfallRulesManual(snap!.room.members.length);
     const res = await ctx.llm.completeJson({
       difficulty: ctx.bot.difficulty,
-      systemPrompt: `${personaHeaderZh(ctx.bot)} 你是间谍，请根据公屏对话猜出真实地点进行反杀！只输出 JSON：{"thought":"推理","locationName":"地点中文名"}`,
-      userPrompt: `候选地点：${locs.map((l) => l.nameZh).join('、')}。\n公屏：\n${formatRecentChat(snap!, 16, roundStart, ctx.bot.playerId)}`,
+      systemPrompt: `${personaHeaderZh(ctx.bot)}\n${rules}\n你是被揪出的间谍，现在是最后一次猜地点反杀机会：猜中真实地点你立刻逆转获胜，猜错则好人胜！请仔细分析全部公屏问答选出最匹配的候选地点。只输出 JSON：{"thought":"推理","locationName":"地点中文名"}`,
+      userPrompt: `全部候选地点：${locs.map((l) => l.nameZh).join('、')}。\n公屏：\n${formatRecentChat(snap!, 22, roundStart, ctx.bot.playerId)}`,
     });
+    const afterSnap = ctx.bridge.getPrivateSnapshot(ctx.roomCode, ctx.bot.playerId);
+    const ag = afterSnap ? asSpyfall(afterSnap.game) : null;
+    if (!ag || ag.roundId !== roundId || ag.phase !== 'SPY_LAST_GUESS' || ag.myRole !== 'SPY') return;
     if (typeof res?.thought === 'string') ctx.bridge.recordBotThought(ctx.roomCode, ctx.bot.playerId, '间谍反猜', res.thought);
     const name = typeof res?.locationName === 'string' ? res.locationName.trim() : '';
     const picked = locs.find((l) => l.nameZh === name || (name && name.includes(l.nameZh))) ?? pickRandom(locs)!;

@@ -1,4 +1,4 @@
-import type { ClassicWerewolfSnapshot, RoomChatMessage } from '@online/shared';
+import { CLASSIC_ROLE_DICTIONARY, type ClassicRoleId, type ClassicWerewolfSnapshot, type RoomChatMessage } from '@online/shared';
 import type { BotDriverContext, GameBotDriver } from '../types.js';
 import {
   ChatEngagementGate,
@@ -21,6 +21,133 @@ function asClassic(game: Record<string, unknown>): ClassicWerewolfSnapshot | nul
   return typeof game.phase === 'string' && Array.isArray(game.players)
     ? (game as unknown as ClassicWerewolfSnapshot)
     : null;
+}
+
+function classicSeatMap(g: ClassicWerewolfSnapshot): Map<string, string> {
+  const m = new Map<string, string>();
+  for (const p of g.players) m.set(p.playerId, `${p.seatIndex + 1}号`);
+  return m;
+}
+
+function classicSeatLabel(g: ClassicWerewolfSnapshot, playerId: string | null): string {
+  if (!playerId) return '无人';
+  const p = g.players.find((x) => x.playerId === playerId);
+  return p ? `${p.seatIndex + 1}号「${p.nickname}」` : '未知玩家';
+}
+
+function classicDeckSummary(g: ClassicWerewolfSnapshot): string {
+  const counts = new Map<ClassicRoleId, number>();
+  for (const r of g.deck) counts.set(r, (counts.get(r) ?? 0) + 1);
+  return [...counts.entries()].map(([r, n]) => `${CLASSIC_ROLE_DICTIONARY[r].nameZh}×${n}`).join('、');
+}
+
+function classicRulesManual(g: ClassicWerewolfSnapshot): string {
+  const hasGuard = g.deck.includes('GUARD');
+  const hasSeer = g.deck.includes('SEER');
+  const hasWitch = g.deck.includes('WITCH');
+  const hasHunter = g.deck.includes('HUNTER');
+  const parts = [
+    `【经典多夜狼人杀规则】本局共 ${g.players.length} 人，板子配置：${classicDeckSummary(g)}（${g.enableSheriff ? '开启首日警长竞选' : '不设警长'}）。`,
+    '胜负（屠边）：好人放逐全部狼人胜；狼人杀光全部神职（屠神）或杀光全部平民（屠民）或存活狼数≥存活好人数即胜。',
+    '夜晚流程：狼人夜晚互认并合谋刀1人（可空刀）' +
+      (hasGuard ? '；守卫每晚守1人（可守自己/空守，不可连续两晚守同一人）' : '') +
+      (hasSeer ? '；预言家每晚查验1人得知好人或狼人' : '') +
+      (hasWitch ? '；随后女巫得知狼刀目标，有1解药1毒药且同夜不可双开' : '') +
+      (hasGuard && hasWitch ? '，注意：守卫守护与女巫解药同晚作用于同一人会「同守同救=奶穿」导致目标仍死亡' : '') +
+      '。',
+  ];
+  if (hasHunter) {
+    parts.push('猎人被狼刀或白天放逐可开枪带走1人，但被女巫毒死不能开枪。');
+  }
+  if (g.enableSheriff) {
+    parts.push('首日先进行警长竞选（此时尚未公布昨晚死讯），再公布死讯；警长投票计1.5票，警长出局可移交或撕毁警徽。');
+  }
+  parts.push('白天讨论后公投：最高票出局并发表遗言；平票进入1轮平票PK（PK台上的人不投票），再平则平安入夜。');
+  return parts.join('\n');
+}
+
+function classicPhaseLabelZh(g: ClassicWerewolfSnapshot): string {
+  switch (g.phase) {
+    case 'NIGHT':
+      return g.nightStep === 'WITCH' ? `第${g.dayNumber}夜·女巫行动` : `第${g.dayNumber}夜·狼人/守卫/预言家行动`;
+    case 'SHERIFF_ELECTION':
+      return g.sheriffStep === 'VOTE'
+        ? '第1天·警长竞选发言与投票（尚未公布昨晚死讯）'
+        : '第1天·警长竞选上警报名（尚未公布昨晚死讯）';
+    case 'DAWN_ANNOUNCE':
+      return `第${g.dayNumber}天·天亮公布死讯`;
+    case 'HUNTER_SHOOT':
+      return `第${g.dayNumber}天·猎人开枪`;
+    case 'SHERIFF_TRANSFER':
+      return `第${g.dayNumber}天·警徽移交`;
+    case 'DAY_DISCUSS':
+      return `第${g.dayNumber}天·白天自由讨论`;
+    case 'DAY_VOTE':
+      return `第${g.dayNumber}天·公投放逐投票`;
+    case 'PK_VOTE':
+      return `第${g.dayNumber}天·平票PK辩护与复投`;
+    case 'VOTE_RESULT':
+      return `第${g.dayNumber}天·公投结果公示`;
+    case 'LAST_WORDS':
+      return `第${g.dayNumber}天·被放逐者遗言环节`;
+    default:
+      return g.phase;
+  }
+}
+
+function classicBoardContext(g: ClassicWerewolfSnapshot, myPlayerId: string): string {
+  const me = g.players.find((p) => p.playerId === myPlayerId);
+  const roleDef = g.myRole ? CLASSIC_ROLE_DICTIONARY[g.myRole] : null;
+  const seatRows = g.players
+    .map((p) => {
+      const tags: string[] = [];
+      if (p.playerId === myPlayerId) tags.push('你自己');
+      tags.push(p.alive ? '存活' : '已出局');
+      if (g.sheriffPlayerId === p.playerId) tags.push('警长1.5票');
+      if (g.phase === 'SHERIFF_ELECTION' && g.sheriffCandidateIds.includes(p.playerId)) tags.push('警上候选');
+      if (g.phase === 'PK_VOTE' && g.pkCandidateIds.includes(p.playerId)) tags.push('PK台上');
+      return `${p.seatIndex + 1}号「${p.nickname}」(${tags.join('/')})`;
+    })
+    .join('，');
+
+  const timeline =
+    g.publicTimeline.length > 0
+      ? g.publicTimeline.slice(-10).map((e) => `- [第${e.dayNumber}天] ${e.summaryZh}`).join('\n')
+      : '（暂无历史公告）';
+
+  const privateLines: string[] = [
+    `你的座位与身份：你是 ${me ? `${me.seatIndex + 1}号「${me.nickname}」` : '未知'}，真实身份是「${roleDef?.nameZh ?? '未知'}」（${roleDef?.campZh ?? '未知'}）。技能：${roleDef?.summaryZh ?? '无'}`,
+  ];
+  if (g.myRole === 'WEREWOLF') {
+    const allies = g.wolfAllyIds.map((id) => classicSeatLabel(g, id));
+    privateLines.push(`你的狼队友：${allies.length > 0 ? allies.join('、') : '无（你是独狼）'}`);
+  }
+  if (g.seerChecks.length > 0) {
+    privateLines.push(`你的预言家查验记录：${g.seerChecks.map((c) => c.summaryZh).join('；')}`);
+  }
+  if (g.witchInfo) {
+    privateLines.push(
+      `你的女巫药水：解药${g.witchInfo.hasAntidote ? '可用' : '已用完'}，毒药${g.witchInfo.hasPoison ? '可用' : '已用完'}` +
+        (g.witchInfo.tonightWolfTargetNickname ? `；最近获知狼刀目标：${g.witchInfo.tonightWolfTargetNickname}` : ''),
+    );
+  }
+  if (g.myRole === 'GUARD') {
+    privateLines.push(
+      `你的守卫限制：上一晚守护了 ${g.guardLastProtectedId ? classicSeatLabel(g, g.guardLastProtectedId) : '无人（空守）'}，今晚不能再守同一人。`,
+    );
+  }
+
+  return [
+    `当前阶段：${classicPhaseLabelZh(g)}`,
+    `全场座位（严禁记错座位号）：${seatRows}`,
+    g.sheriffPlayerId ? `现任警长：${classicSeatLabel(g, g.sheriffPlayerId)}` : '',
+    g.dawnSummaryZh ? `最新天亮公告：${g.dawnSummaryZh}` : '',
+    g.lastVoteSummaryZh ? `最近公投结果：${g.lastVoteSummaryZh}` : '',
+    `公开时间线：\n${timeline}`,
+    `【仅你可见的私密情报】\n${privateLines.join('\n')}`,
+  ]
+    .filter(Boolean)
+    .join('\n');
 }
 
 export class ClassicWerewolfBotDriver implements GameBotDriver {
@@ -272,19 +399,34 @@ export class ClassicWerewolfBotDriver implements GameBotDriver {
     const targets = g.players.filter((p) => p.alive && p.playerId !== ctx.bot.playerId && !g.wolfAllyIds.includes(p.playerId));
     if (targets.length === 0) return;
 
-    const wolfLog = g.wolfChatMessages.slice(-6).map((w) => `${w.nickname}: ${w.content}`).join('\n') || '（暂无狼聊）';
+    const roundStart = ctx.bridge.getRoundStartedAt(ctx.roomCode);
+    const seatMap = classicSeatMap(g);
+    const wolfLog = g.wolfChatMessages.slice(-8).map((w) => `${seatMap.get(w.playerId) ?? ''}「${w.nickname}」: ${w.content}`).join('\n') || '（暂无狼聊）';
     const res = await ctx.llm.completeJson({
       difficulty: ctx.bot.difficulty,
-      systemPrompt: `${personaHeaderZh(ctx.bot)} 你是狼人，正在夜晚与队友商量刀人。可选择 silent(不说话)/speak(狼聊)/act(直接定刀口或改刀口)/speak_and_act(边说边定刀口)。只输出 JSON：{"thought":"内心想法","decision":"speak_and_act","wolfChat":"简短狼聊(15字内)","targetNickname":"目标昵称"}`,
-      userPrompt: `第${g.dayNumber}夜，可选刀人目标：${targets.map((t) => t.nickname).join('、')}。\n狼队私聊：\n${wolfLog}\n${isReaction ? '队友刚发了狼聊，请决定是否回应或改刀口。' : '请商量并选择今晚刀谁。'}`,
+      systemPrompt:
+        `${personaHeaderZh(ctx.bot)}\n${classicRulesManual(g)}\n` +
+        `你是狼人，正在夜晚与队友商量刀人（优先刀疑似神职或带队好人，也可战术空刀）。可选择 silent(不说话)/speak(狼聊)/act(直接定刀口或改刀口)/speak_and_act(边说边定刀口)。只输出 JSON：{"thought":"内心想法","decision":"speak_and_act","wolfChat":"简短狼聊(24字内)","targetNickname":"目标昵称"}`,
+      userPrompt:
+        `${classicBoardContext(g, ctx.bot.playerId)}\n可选刀人目标：${targets.map((t) => `${t.seatIndex + 1}号「${t.nickname}」`).join('、')}。\n` +
+        `狼队私聊：\n${wolfLog}\n近期公屏：\n${formatRecentChat(snap!, 12, roundStart, ctx.bot.playerId, seatMap)}\n` +
+        `${isReaction ? '队友刚发了狼聊，请决定是否回应或改刀口。' : '请商量并选择今晚刀谁。'}`,
     });
     const parsed = parseReactiveDecision(res);
-    if (parsed?.thought) ctx.bridge.recordBotThought(ctx.roomCode, ctx.bot.playerId, `第${g.dayNumber}夜`, parsed.thought);
+    const afterSnap = ctx.bridge.getPrivateSnapshot(ctx.roomCode, ctx.bot.playerId);
+    const ag = afterSnap ? asClassic(afterSnap.game) : null;
+    if (!ag || ag.roundId !== roundId || ag.phase !== 'NIGHT' || ag.nightStep !== 'WOLF_GUARD_SEER' || ag.dayNumber !== g.dayNumber || !ag.myAlive) {
+      return;
+    }
+    if (parsed?.thought) ctx.bridge.recordBotThought(ctx.roomCode, ctx.bot.playerId, `第${ag.dayNumber}夜`, parsed.thought);
     const wolfChat = typeof res?.wolfChat === 'string' ? res.wolfChat.trim() : parsed?.chat ?? '';
     if (wolfChat && (parsed?.decision === 'speak' || parsed?.decision === 'speak_and_act' || !isReaction)) {
       ctx.bridge.executeBotGameCommand(ctx.roomCode, ctx.bot.playerId, 'wolf_chat', { roundId, content: wolfChat.slice(0, 60) });
     }
-    const chosenId = resolvePlayerId(res?.targetNickname ?? res?.targetPlayerId, targets) ?? pickRandom(targets)!.playerId;
+    const chosenId =
+      res && res.targetNickname === null
+        ? null
+        : resolvePlayerId(res?.targetNickname ?? res?.targetPlayerId, targets) ?? pickRandom(targets)!.playerId;
     if (!isReaction || parsed?.decision === 'act' || parsed?.decision === 'speak_and_act') {
       ctx.bridge.executeBotGameCommand(ctx.roomCode, ctx.bot.playerId, 'wolf_kill', { roundId, targetPlayerId: chosenId });
     }
@@ -300,12 +442,18 @@ export class ClassicWerewolfBotDriver implements GameBotDriver {
     if (pool.length === 0) return;
 
     const roundStart = ctx.bridge.getRoundStartedAt(ctx.roomCode);
+    const seatMap = classicSeatMap(g);
     const res = await ctx.llm.completeJson({
       difficulty: ctx.bot.difficulty,
-      systemPrompt: `${personaHeaderZh(ctx.bot)} 你是预言家，请选一名最想查验的玩家。只输出 JSON：{"thought":"原因","targetNickname":"昵称"}`,
-      userPrompt: `第${g.dayNumber}夜，可查验：${pool.map((p) => p.nickname).join('、')}。\n公屏历史：\n${formatRecentChat(snap!, 8, roundStart, ctx.bot.playerId)}`,
+      systemPrompt: `${personaHeaderZh(ctx.bot)}\n${classicRulesManual(g)}\n你是预言家，请结合场上发言与局势选一名最想查验的玩家。只输出 JSON：{"thought":"原因","targetNickname":"昵称"}`,
+      userPrompt: `${classicBoardContext(g, ctx.bot.playerId)}\n可查验目标：${pool.map((p) => `${p.seatIndex + 1}号「${p.nickname}」`).join('、')}。\n公屏历史：\n${formatRecentChat(snap!, 14, roundStart, ctx.bot.playerId, seatMap)}`,
     });
-    if (typeof res?.thought === 'string') ctx.bridge.recordBotThought(ctx.roomCode, ctx.bot.playerId, `第${g.dayNumber}夜`, res.thought);
+    const afterSnap = ctx.bridge.getPrivateSnapshot(ctx.roomCode, ctx.bot.playerId);
+    const ag = afterSnap ? asClassic(afterSnap.game) : null;
+    if (!ag || ag.roundId !== roundId || ag.phase !== 'NIGHT' || ag.nightStep !== 'WOLF_GUARD_SEER' || ag.dayNumber !== g.dayNumber || !ag.myAlive || ag.seerActedTonight) {
+      return;
+    }
+    if (typeof res?.thought === 'string') ctx.bridge.recordBotThought(ctx.roomCode, ctx.bot.playerId, `第${ag.dayNumber}夜`, res.thought);
     const targetId = resolvePlayerId(res?.targetNickname ?? res?.targetPlayerId, pool) ?? pickRandom(pool)!.playerId;
     ctx.bridge.executeBotGameCommand(ctx.roomCode, ctx.bot.playerId, 'seer_check', { roundId, targetPlayerId: targetId });
   }
@@ -315,7 +463,30 @@ export class ClassicWerewolfBotDriver implements GameBotDriver {
     const g = snap ? asClassic(snap.game) : null;
     if (!g || g.roundId !== roundId || g.phase !== 'NIGHT' || g.guardActedTonight) return;
     const pool = g.players.filter((p) => p.alive && p.playerId !== g.guardLastProtectedId);
-    const targetId = pickRandom(pool)?.playerId ?? null;
+    let targetId: string | null = null;
+    if (g.dayNumber > 1 && pool.length > 0) {
+      const roundStart = ctx.bridge.getRoundStartedAt(ctx.roomCode);
+      const seatMap = classicSeatMap(g);
+      const res = await ctx.llm.completeJson({
+        difficulty: ctx.bot.difficulty,
+        systemPrompt: `${personaHeaderZh(ctx.bot)}\n${classicRulesManual(g)}\n你是守卫，每晚选1名存活玩家守护（不可连守同一人；若想空守防同守同救奶穿可填 null）。优先守护已跳出的真预言家或关键神职。只输出 JSON：{"thought":"理由","targetNickname":null或"昵称"}`,
+        userPrompt: `${classicBoardContext(g, ctx.bot.playerId)}\n今晚合法守护目标（已自动排除昨晚守过的人）：${pool.map((p) => `${p.seatIndex + 1}号「${p.nickname}」`).join('、')}。\n公屏：\n${formatRecentChat(snap!, 14, roundStart, ctx.bot.playerId, seatMap)}`,
+      });
+      const afterSnap = ctx.bridge.getPrivateSnapshot(ctx.roomCode, ctx.bot.playerId);
+      const ag = afterSnap ? asClassic(afterSnap.game) : null;
+      if (!ag || ag.roundId !== roundId || ag.phase !== 'NIGHT' || ag.nightStep !== 'WOLF_GUARD_SEER' || ag.dayNumber !== g.dayNumber || !ag.myAlive || ag.guardActedTonight) {
+        return;
+      }
+      if (typeof res?.thought === 'string') ctx.bridge.recordBotThought(ctx.roomCode, ctx.bot.playerId, `第${ag.dayNumber}夜`, res.thought);
+      if (res && res.targetNickname === null) {
+        targetId = null;
+      } else {
+        targetId = resolvePlayerId(res?.targetNickname ?? res?.targetPlayerId, pool) ?? pickRandom(pool)?.playerId ?? null;
+      }
+    } else {
+      // 首夜常空守防与女巫解药同守同救奶穿，或随机守一人
+      targetId = g.deck.includes('WITCH') && Math.random() < 0.55 ? null : pickRandom(pool)?.playerId ?? null;
+    }
     ctx.bridge.executeBotGameCommand(ctx.roomCode, ctx.bot.playerId, 'guard_protect', { roundId, targetPlayerId: targetId });
   }
 
@@ -327,12 +498,21 @@ export class ClassicWerewolfBotDriver implements GameBotDriver {
     const aliveOthers = g.players.filter((p) => p.alive && p.playerId !== ctx.bot.playerId);
 
     const roundStart = ctx.bridge.getRoundStartedAt(ctx.roomCode);
+    const seatMap = classicSeatMap(g);
     const res = await ctx.llm.completeJson({
       difficulty: ctx.bot.difficulty,
-      systemPrompt: `${personaHeaderZh(ctx.bot)} 你是女巫，同夜不可双开。首夜通常倾向救人。只输出 JSON：{"thought":"想法","useAntidote":true或false,"poisonNickname":null或"昵称"}`,
-      userPrompt: `第${g.dayNumber}夜。解药可用：${info.hasAntidote}，今晚被刀：${info.tonightWolfTargetNickname ?? '未知'}；毒药可用：${info.hasPoison}，存活他人：${aliveOthers.map((p) => p.nickname).join('、')}。\n公屏：\n${formatRecentChat(snap!, 8, roundStart, ctx.bot.playerId)}`,
+      systemPrompt:
+        `${personaHeaderZh(ctx.bot)}\n${classicRulesManual(g)}\n` +
+        `你是女巫：同夜不可同时开解药与毒药；首夜通常倾向救人（除非考虑同守同救风险）；毒药慎重使用（被你毒死的猎人无法开枪）。只输出 JSON：{"thought":"想法","useAntidote":true或false,"poisonNickname":null或"昵称"}`,
+      userPrompt:
+        `${classicBoardContext(g, ctx.bot.playerId)}\n今晚解药可用：${info.hasAntidote}，今晚狼刀目标：${info.tonightWolfTargetNickname ?? '无（空刀）'}；毒药可用：${info.hasPoison}，可毒目标：${aliveOthers.map((p) => `${p.seatIndex + 1}号「${p.nickname}」`).join('、')}。\n公屏：\n${formatRecentChat(snap!, 14, roundStart, ctx.bot.playerId, seatMap)}`,
     });
-    if (typeof res?.thought === 'string') ctx.bridge.recordBotThought(ctx.roomCode, ctx.bot.playerId, `第${g.dayNumber}夜`, res.thought);
+    const afterSnap = ctx.bridge.getPrivateSnapshot(ctx.roomCode, ctx.bot.playerId);
+    const ag = afterSnap ? asClassic(afterSnap.game) : null;
+    if (!ag || ag.roundId !== roundId || ag.phase !== 'NIGHT' || ag.nightStep !== 'WITCH' || ag.dayNumber !== g.dayNumber || !ag.myAlive || !ag.witchInfo || ag.witchInfo.actedTonight) {
+      return;
+    }
+    if (typeof res?.thought === 'string') ctx.bridge.recordBotThought(ctx.roomCode, ctx.bot.playerId, `第${ag.dayNumber}夜`, res.thought);
 
     let useAntidote = false;
     let poisonTargetId: string | null = null;
@@ -359,10 +539,30 @@ export class ClassicWerewolfBotDriver implements GameBotDriver {
     if (!g || g.roundId !== roundId || g.phase !== 'SHERIFF_ELECTION' || g.sheriffStep !== 'VOTE') return;
     const cands = g.players.filter((p) => g.sheriffCandidateIds.includes(p.playerId));
     if (cands.length === 0) return;
-    const target = pickRandom(cands);
+
+    const roundStart = ctx.bridge.getRoundStartedAt(ctx.roomCode);
+    const seatMap = classicSeatMap(g);
+    const res = await ctx.llm.completeJson({
+      difficulty: ctx.bot.difficulty,
+      systemPrompt:
+        `${personaHeaderZh(ctx.bot)}\n${classicRulesManual(g)}\n` +
+        `现在是首日警长投票：警长拥有1.5票。好人请把票投给发言最像真预言家/逻辑最好的警上候选人；狼人可酌情投给上警狼队友或混淆视听（也可填 null 弃票）。只输出 JSON：{"thought":"投票理由","candidateNickname":null或"候选人昵称"}`,
+      userPrompt:
+        `${classicBoardContext(g, ctx.bot.playerId)}\n警上候选人：${cands.map((p) => `${p.seatIndex + 1}号「${p.nickname}」`).join('、')}。\n公屏竞选发言：\n${formatRecentChat(snap!, 16, roundStart, ctx.bot.playerId, seatMap)}`,
+    });
+    const afterSnap = ctx.bridge.getPrivateSnapshot(ctx.roomCode, ctx.bot.playerId);
+    const ag = afterSnap ? asClassic(afterSnap.game) : null;
+    if (!ag || ag.roundId !== roundId || ag.phase !== 'SHERIFF_ELECTION' || ag.sheriffStep !== 'VOTE' || ag.sheriffVotedPlayerIds.includes(ctx.bot.playerId)) {
+      return;
+    }
+    if (typeof res?.thought === 'string') ctx.bridge.recordBotThought(ctx.roomCode, ctx.bot.playerId, '警长投票', res.thought);
+    const chosenId =
+      res && res.candidateNickname === null
+        ? null
+        : resolvePlayerId(res?.candidateNickname ?? res?.targetNickname, cands) ?? pickRandom(cands)?.playerId ?? null;
     ctx.bridge.executeBotGameCommand(ctx.roomCode, ctx.bot.playerId, 'sheriff_vote', {
       roundId,
-      candidatePlayerId: target?.playerId ?? null,
+      candidatePlayerId: chosenId,
     });
   }
 
@@ -372,13 +572,20 @@ export class ClassicWerewolfBotDriver implements GameBotDriver {
     if (!g || g.roundId !== roundId || g.phase !== 'HUNTER_SHOOT') return;
     const alive = g.players.filter((p) => p.alive && p.playerId !== ctx.bot.playerId);
     const roundStart = ctx.bridge.getRoundStartedAt(ctx.roomCode);
+    const seatMap = classicSeatMap(g);
     const res = await ctx.llm.completeJson({
       difficulty: ctx.bot.difficulty,
-      systemPrompt: `${personaHeaderZh(ctx.bot)} 你是出局的猎人，可以开枪带走一名疑似狼人。只输出 JSON：{"thought":"理由","targetNickname":"昵称"}`,
-      userPrompt: `存活玩家：${alive.map((p) => p.nickname).join('、')}。\n公屏：\n${formatRecentChat(snap!, 10, roundStart, ctx.bot.playerId)}`,
+      systemPrompt: `${personaHeaderZh(ctx.bot)}\n${classicRulesManual(g)}\n你是出局的猎人，可以开枪带走一名最可疑的狼人（如果担心误伤好人也可填 null 压枪不开枪）。只输出 JSON：{"thought":"理由","targetNickname":null或"昵称"}`,
+      userPrompt: `${classicBoardContext(g, ctx.bot.playerId)}\n存活可选目标：${alive.map((p) => `${p.seatIndex + 1}号「${p.nickname}」`).join('、')}。\n公屏：\n${formatRecentChat(snap!, 16, roundStart, ctx.bot.playerId, seatMap)}`,
     });
+    const afterSnap = ctx.bridge.getPrivateSnapshot(ctx.roomCode, ctx.bot.playerId);
+    const ag = afterSnap ? asClassic(afterSnap.game) : null;
+    if (!ag || ag.roundId !== roundId || ag.phase !== 'HUNTER_SHOOT' || ag.activeHunterPlayerId !== ctx.bot.playerId) return;
     if (typeof res?.thought === 'string') ctx.bridge.recordBotThought(ctx.roomCode, ctx.bot.playerId, '猎人开枪', res.thought);
-    const targetId = resolvePlayerId(res?.targetNickname, alive) ?? pickRandom(alive)?.playerId ?? null;
+    const targetId =
+      res && res.targetNickname === null
+        ? null
+        : resolvePlayerId(res?.targetNickname, alive) ?? pickRandom(alive)?.playerId ?? null;
     ctx.bridge.executeBotGameCommand(ctx.roomCode, ctx.bot.playerId, 'hunter_shoot', { roundId, targetPlayerId: targetId });
   }
 
@@ -387,9 +594,28 @@ export class ClassicWerewolfBotDriver implements GameBotDriver {
     const g = snap ? asClassic(snap.game) : null;
     if (!g || g.roundId !== roundId || g.phase !== 'SHERIFF_TRANSFER') return;
     const alive = g.players.filter((p) => p.alive && p.playerId !== ctx.bot.playerId);
-    // 狼警长优先交给存活狼队友
+    if (alive.length === 0) {
+      ctx.bridge.executeBotGameCommand(ctx.roomCode, ctx.bot.playerId, 'transfer_sheriff', { roundId, targetPlayerId: null });
+      return;
+    }
+    const roundStart = ctx.bridge.getRoundStartedAt(ctx.roomCode);
+    const seatMap = classicSeatMap(g);
+    const res = await ctx.llm.completeJson({
+      difficulty: ctx.bot.difficulty,
+      systemPrompt:
+        `${personaHeaderZh(ctx.bot)}\n${classicRulesManual(g)}\n` +
+        `你是即将出局的警长，需决定把警徽（1.5票）移交给哪位存活玩家，或填 null 撕毁警徽。好人优先交给确认的好人/金水，狼人优先交给狼队友。只输出 JSON：{"thought":"理由","targetNickname":null或"昵称"}`,
+      userPrompt: `${classicBoardContext(g, ctx.bot.playerId)}\n存活可选玩家：${alive.map((p) => `${p.seatIndex + 1}号「${p.nickname}」`).join('、')}。\n公屏：\n${formatRecentChat(snap!, 14, roundStart, ctx.bot.playerId, seatMap)}`,
+    });
+    const afterSnap = ctx.bridge.getPrivateSnapshot(ctx.roomCode, ctx.bot.playerId);
+    const ag = afterSnap ? asClassic(afterSnap.game) : null;
+    if (!ag || ag.roundId !== roundId || ag.phase !== 'SHERIFF_TRANSFER' || ag.activeSheriffTransferPlayerId !== ctx.bot.playerId) return;
+    if (typeof res?.thought === 'string') ctx.bridge.recordBotThought(ctx.roomCode, ctx.bot.playerId, '警徽移交', res.thought);
     const wolfAlly = g.myRole === 'WEREWOLF' ? alive.find((p) => g.wolfAllyIds.includes(p.playerId)) : undefined;
-    const targetId = wolfAlly?.playerId ?? pickRandom(alive)?.playerId ?? null;
+    const targetId =
+      res && res.targetNickname === null
+        ? null
+        : resolvePlayerId(res?.targetNickname, alive) ?? wolfAlly?.playerId ?? pickRandom(alive)?.playerId ?? null;
     ctx.bridge.executeBotGameCommand(ctx.roomCode, ctx.bot.playerId, 'transfer_sheriff', { roundId, targetPlayerId: targetId });
   }
 
@@ -399,16 +625,16 @@ export class ClassicWerewolfBotDriver implements GameBotDriver {
     if (!g || g.roundId !== roundId || g.phase !== 'LAST_WORDS' || g.lastWordsPlayerId !== ctx.bot.playerId) return;
 
     const roundStart = ctx.bridge.getRoundStartedAt(ctx.roomCode);
-    const seerInfo = g.seerChecks.length > 0 ? `查验记录：${g.seerChecks.map((c) => c.summaryZh).join('；')}` : '';
+    const seatMap = classicSeatMap(g);
     const roleHint =
       g.myRole === 'WEREWOLF'
         ? '你是被放逐的狼人，遗言可以假装委屈好人或顺带给好人泼脏水，绝对不能暴露狼队友。'
-        : '你是被放逐的好人，遗言请交代自己的真实身份与怀疑对象，帮好人指路。';
+        : '你是被放逐的好人，遗言请交代自己的真实身份、查验/药水信息与怀疑对象，帮好人指路。';
 
     const res = await ctx.llm.completeJson({
       difficulty: ctx.bot.difficulty,
-      systemPrompt: `${personaHeaderZh(ctx.bot)} 你刚被白天公投放逐，现在是你的遗言环节。${roleHint} 发一句 15~48 字有情绪、有信息量的遗言。只输出 JSON：{"thought":"内心想法","chat":"遗言内容"}`,
-      userPrompt: `我的身份：${g.myRole ?? '未知'}。${seerInfo}\n投票结果：${g.lastVoteSummaryZh ?? ''}\n本局公屏：\n${formatRecentChat(snap!, 10, roundStart, ctx.bot.playerId)}${formatOwnRoundHistory(snap!, ctx.bot.playerId, roundStart)}`,
+      systemPrompt: `${personaHeaderZh(ctx.bot)}\n${classicRulesManual(g)}\n你刚被白天公投放逐，现在是你的遗言环节。${roleHint} 发一句 15~55 字有情绪、有信息量的遗言。只输出 JSON：{"thought":"内心想法","chat":"遗言内容"}`,
+      userPrompt: `${classicBoardContext(g, ctx.bot.playerId)}\n本局公屏：\n${formatRecentChat(snap!, 16, roundStart, ctx.bot.playerId, seatMap)}${formatOwnRoundHistory(snap!, ctx.bot.playerId, roundStart)}`,
     });
 
     const afterSnap = ctx.bridge.getPrivateSnapshot(ctx.roomCode, ctx.bot.playerId);
@@ -443,41 +669,43 @@ export class ClassicWerewolfBotDriver implements GameBotDriver {
 
     const alive = g.players.filter((p) => p.alive);
     const votePool = g.phase === 'PK_VOTE' ? alive.filter((p) => g.pkCandidateIds.includes(p.playerId)) : alive;
-    const privateNote = [
-      `我的身份：${g.myRole ?? '未知'}`,
-      g.wolfAllyIds.length > 0 ? `狼队友：${g.players.filter((p) => g.wolfAllyIds.includes(p.playerId)).map((p) => p.nickname).join('、')}` : '',
-      g.seerChecks.length > 0 ? `我的查验：${g.seerChecks.map((c) => c.summaryZh).join('；')}` : '',
-      g.dawnSummaryZh ? `天亮公告：${g.dawnSummaryZh}` : '',
-      g.lastVoteSummaryZh ? `上次投票：${g.lastVoteSummaryZh}` : '',
-    ]
-      .filter(Boolean)
-      .join('\n');
-
     const canChangeVote = g.phase === 'DAY_VOTE' || g.phase === 'PK_VOTE';
     const roleStrategy =
       g.myRole === 'WEREWOLF'
-        ? '你是狼人：要伪装好人、制造怀疑或借战略沉默避开焦点，保护狼队友。'
-        : g.myRole === 'SEER' || g.myRole === 'WITCH' || g.myRole === 'GUARD'
-          ? '你是好人神职：权衡亮身份带队与低调藏身，抓发言矛盾。'
-          : '你是好人平民：紧盯可疑发言、票型站边和异常沉默的人。';
+        ? '你是狼人：要伪装好人、合理编造视角或悍跳、制造怀疑，保护狼队友，绝不承认自己是狼。'
+        : g.myRole === 'SEER'
+          ? '你是真预言家：适时起跳报出准确查验结果（金水/查杀）并带队归票，拆穿假预言家。'
+          : g.myRole === 'WITCH' || g.myRole === 'GUARD' || g.myRole === 'HUNTER'
+            ? '你是好人神职：权衡隐藏防被首刀与关键时刻亮身份带队，重点抓发言逻辑矛盾。'
+            : '你是好人平民：紧盯谁在划水、谁在帮狼人转移焦点、以及查验与票型冲突。';
+
     const phaseKey = `${g.roundId}:${g.dayNumber}:${g.phase}:${g.nightStep ?? ''}:${g.sheriffStep ?? ''}`;
     const roundStart = ctx.bridge.getRoundStartedAt(ctx.roomCode);
+    const seatMap = classicSeatMap(g);
     const ownHint =
       formatOwnRoundHistory(snap!, ctx.bot.playerId, roundStart) ||
       this.gate.formatOwnSpokenHint(ctx.roomCode, phaseKey, ctx.bot.playerId);
+
+    const openInstruction =
+      g.phase === 'SHERIFF_ELECTION'
+        ? '你正在警上竞选警长（此时尚未公布昨晚死讯），请发表一句竞选宣言拉票（若你是预言家可直接报首夜查验）。'
+        : g.phase === 'PK_VOTE'
+          ? '现在进入平票对决，请简短拉票或表明你准备投谁。'
+          : '刚进入白天讨论，请结合场上公开时间线与你的身份发表一句简短有信息量的开场观点（或选择沉默观察）。';
+
     const res = await ctx.llm.completeJson({
       difficulty: ctx.bot.difficulty,
       systemPrompt: buildReactiveSystemPrompt(
         ctx.bot,
-        `你在玩经典多夜狼人杀。${roleStrategy}`,
+        `${classicRulesManual(g)}\n${roleStrategy}`,
         canChangeVote ? '投票或改票 targetNickname' : '若聊够且有人催投票可 readyToVote:true',
         ',"targetNickname":null或"投票目标昵称","readyToVote":false',
       ),
       userPrompt:
-        `阶段：${g.phase}（第${g.dayNumber}天）\n存活玩家：${shuffleCopy(alive).map((p) => p.nickname).join('、')}\n${privateNote}\n近期公屏：\n${formatRecentChat(snap!, 12, roundStart, ctx.bot.playerId)}${ownHint}\n` +
+        `${classicBoardContext(g, ctx.bot.playerId)}\n近期公屏：\n${formatRecentChat(snap!, 18, roundStart, ctx.bot.playerId, seatMap)}${ownHint}\n` +
         (triggerMsg
-          ? `刚刚「${triggerMsg.nickname}」说：“${triggerMsg.content}”。请决定你的反应（可回话、反驳、附和、改选项，也可故意沉默不理）。`
-          : '刚进入白天讨论，请结合场上局势发表一句简短开场观点（或选择沉默观察）。'),
+          ? `刚刚「${seatMap.get(triggerMsg.playerId) ?? ''}${triggerMsg.nickname}」说：“${triggerMsg.content}”。请决定你的反应（可回话、反驳、附和、改选项，也可战略沉默）。`
+          : openInstruction),
     });
 
     const parsed = parseReactiveDecision(res);
@@ -550,15 +778,18 @@ export class ClassicWerewolfBotDriver implements GameBotDriver {
     if (pool.length === 0) return;
 
     const roundStart = ctx.bridge.getRoundStartedAt(ctx.roomCode);
+    const seatMap = classicSeatMap(g);
     const shuffledPool = shuffleCopy(pool);
     const res = await ctx.llm.completeJson({
       difficulty: ctx.bot.difficulty,
-      systemPrompt: `${personaHeaderZh(ctx.bot)} 现在进入公投，请选择放逐目标（狼人尽量别投队友）。只输出 JSON：{"thought":"投票理由(18字内)","targetNickname":"目标昵称"}`,
-      userPrompt: `我的身份：${g.myRole}。候选人：${shuffledPool.map((p) => p.nickname).join('、')}。\n公屏：\n${formatRecentChat(snap!, 12, roundStart, ctx.bot.playerId)}${formatOwnRoundHistory(snap!, ctx.bot.playerId, roundStart)}`,
+      systemPrompt: `${personaHeaderZh(ctx.bot)}\n${classicRulesManual(g)}\n现在进入${g.phase === 'PK_VOTE' ? '平票PK复投' : '白天公投'}，请结合场上局势与发言选择放逐目标（狼人尽量别投队友）。只输出 JSON：{"thought":"投票理由(20字内)","targetNickname":"目标昵称"}`,
+      userPrompt: `${classicBoardContext(g, ctx.bot.playerId)}\n可选放逐候选人：${shuffledPool.map((p) => `${p.seatIndex + 1}号「${p.nickname}」`).join('、')}。\n公屏：\n${formatRecentChat(snap!, 18, roundStart, ctx.bot.playerId, seatMap)}${formatOwnRoundHistory(snap!, ctx.bot.playerId, roundStart)}`,
     });
     const afterSnap = ctx.bridge.getPrivateSnapshot(ctx.roomCode, ctx.bot.playerId);
     const ag = afterSnap ? asClassic(afterSnap.game) : null;
-    if (!ag || ag.roundId !== roundId || ag.phase !== g.phase || ag.votedPlayerIds.includes(ctx.bot.playerId)) return;
+    if (!ag || ag.roundId !== roundId || ag.phase !== g.phase || ag.dayNumber !== g.dayNumber || !ag.myAlive || ag.votedPlayerIds.includes(ctx.bot.playerId)) {
+      return;
+    }
     if (typeof res?.thought === 'string') ctx.bridge.recordBotThought(ctx.roomCode, ctx.bot.playerId, `第${ag.dayNumber}天投票`, res.thought);
     const fallbackPool = g.myRole === 'WEREWOLF' ? pool.filter((p) => !g.wolfAllyIds.includes(p.playerId)) : pool;
     const targetId =

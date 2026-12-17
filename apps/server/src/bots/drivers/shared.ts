@@ -22,19 +22,24 @@ export function difficultyPromptZh(difficulty: BotDifficulty): string {
 }
 
 export function personaHeaderZh(bot: BotMemberInfo): string {
-  return `你是「${bot.nickname}」（风格：${bot.persona.labelZh}——${bot.persona.styleZh}）。${difficultyPromptZh(bot.difficulty)} 严禁透露自己是机器人或模型，公屏发言必须简短自然（10~42字以内），不要长篇大论。`;
+  return `你是「${bot.nickname}」（风格：${bot.persona.labelZh}——${bot.persona.styleZh}）。${difficultyPromptZh(bot.difficulty)} 严禁透露自己是机器人或模型，必须严格遵守本局规则、板子配置与真实座位号，绝不编造本局不存在的角色、技能或他人发言；公屏发言简短自然（12~50字），像真实桌游玩家一样有理有据。`;
 }
 
 export function formatRecentChat(
   snapshot: GenericRoomSnapshot,
-  limit = 12,
+  limit = 18,
   minSentAt = 0,
   selfPlayerId?: string,
+  seatLabelByPlayerId?: ReadonlyMap<string, string>,
 ): string {
   const msgs = snapshot.room.chatMessages.filter((m) => m.sentAt >= minSentAt).slice(-limit);
   if (msgs.length === 0) return '（本局公屏暂无发言）';
   return msgs
-    .map((m) => `${m.nickname}${selfPlayerId && m.playerId === selfPlayerId ? '（你自己）' : ''}: ${m.content}`)
+    .map((m) => {
+      const seatPrefix = seatLabelByPlayerId?.get(m.playerId);
+      const speaker = seatPrefix ? `${seatPrefix}「${m.nickname}」` : m.nickname;
+      return `${speaker}${selfPlayerId && m.playerId === selfPlayerId ? '（你自己）' : ''}: ${m.content}`;
+    })
     .join('\n');
 }
 

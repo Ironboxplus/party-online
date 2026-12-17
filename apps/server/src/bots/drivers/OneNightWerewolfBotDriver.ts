@@ -1,4 +1,11 @@
-import type { NightPhaseId, RoomChatMessage, WerewolfSnapshot } from '@online/shared';
+import {
+  NIGHT_PHASE_TO_ROLE,
+  ROLE_DICTIONARY,
+  type NightPhaseId,
+  type RoleId,
+  type RoomChatMessage,
+  type WerewolfSnapshot,
+} from '@online/shared';
 import type { BotDriverContext, GameBotDriver } from '../types.js';
 import {
   ChatEngagementGate,
@@ -17,6 +24,76 @@ import {
 
 function asOnw(game: Record<string, unknown>): WerewolfSnapshot | null {
   return typeof game.phase === 'string' && Array.isArray(game.seats) ? (game as unknown as WerewolfSnapshot) : null;
+}
+
+function onwSeatMap(g: WerewolfSnapshot): Map<string, string> {
+  const m = new Map<string, string>();
+  let num = 0;
+  for (const s of g.seats) {
+    if (!s.isCenter && s.occupantPlayerId) {
+      num += 1;
+      m.set(s.occupantPlayerId, `${num}号`);
+    }
+  }
+  return m;
+}
+
+function onwRulesManual(g: WerewolfSnapshot): string {
+  const counts = new Map<RoleId, number>();
+  for (const r of g.deck) counts.set(r, (counts.get(r) ?? 0) + 1);
+  const deckText = [...counts.entries()].map(([r, n]) => `${ROLE_DICTIONARY[r].nameZh}×${n}`).join('、');
+  const orderText = g.publicNightSchedule
+    .map((p) => ROLE_DICTIONARY[NIGHT_PHASE_TO_ROLE[p]].nameZh)
+    .join(' → ');
+  const playerCount = g.seats.filter((s) => !s.isCenter && s.occupantPlayerId).length;
+  return [
+    `【一夜终极狼人杀规则】本局 ${playerCount} 名玩家 + 3 张未发出的中央底牌，总身份池：${deckText}。`,
+    '核心区别：整局只有唯一一个夜晚和唯一一轮白天公投，**没有狼人刀人，夜里无人死亡**！',
+    `夜晚公开行动顺序（严格按此先后发生）：${orderText || '无夜晚行动'}。注意先后顺序会影响换位结果（例如强盗在捣蛋鬼之前行动，被换后的身份仍可能再被后面的角色换走）。`,
+    '胜负按【天亮后各席位最终身份】而非初始身份判定：最高票且≥2票者出局（并列最高且≥2票全部出局；每人各1票则无人出局）；只要有任意狼人出局则好人胜；若场上有狼且无狼出局、且皮匠未出局，则狼人/爪牙胜；若场上玩家手里完全没有狼（狼全在中央底牌），则无人出局时好人胜，若有非爪牙/非皮匠出局且爪牙存活则爪牙胜！',
+    g.deck.includes('TANNER')
+      ? '皮匠：独行阵营，自己被投出局即获胜（若与狼人同时出局则与好人共享胜利；若独自出局则狼人也输，好人不要误投皮匠）。'
+      : '',
+    g.deck.includes('HUNTER') ? '猎人：若最终身份是猎人且被投出局，他所投票的目标也会连带出局。' : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+function onwBoardContext(g: WerewolfSnapshot, myPlayerId: string): string {
+  const playerSeats = g.seats.filter((s) => !s.isCenter && s.occupantPlayerId);
+  const seatRows = playerSeats
+    .map((s, idx) => `${idx + 1}号「${s.occupantNickname ?? ''}」${s.occupantPlayerId === myPlayerId ? '（你自己）' : ''}`)
+    .join('，');
+  const myIdx = playerSeats.findIndex((s) => s.occupantPlayerId === myPlayerId);
+  const initDef = g.myInitialRole ? ROLE_DICTIONARY[g.myInitialRole] : null;
+  const knowledge = g.myPrivateKnowledge.map((k) => k.summaryZh).join('；') || '无额外夜晚情报';
+  return [
+    `当前阶段：${g.phase === 'VOTING' ? '最终投票' : '白天自由讨论'}`,
+    `全场座位：${seatRows}`,
+    `你的座位与初始身份：你是 ${myIdx >= 0 ? `${myIdx + 1}号` : ''}，初始身份是「${initDef?.nameZh ?? '未知'}」（${initDef?.teamNameZh ?? '未知'}）。技能：${initDef?.summaryZh ?? '无'}`,
+    `【仅你可见的夜晚行动记录】${knowledge}`,
+  ].join('\n');
+}
+
+function resolveOnwSeat(
+  raw: unknown,
+  others: readonly WerewolfSnapshot['seats'][number][],
+  seatMap: ReadonlyMap<string, string>,
+): WerewolfSnapshot['seats'][number] | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  const byName = others.find(
+    (s) => s.occupantNickname === trimmed || (s.occupantNickname && trimmed.includes(s.occupantNickname)),
+  );
+  if (byName) return byName;
+  const seatMatch = /(\d+)号?/.exec(trimmed);
+  if (seatMatch) {
+    const label = `${Number(seatMatch[1])}号`;
+    return others.find((s) => s.occupantPlayerId && seatMap.get(s.occupantPlayerId) === label);
+  }
+  return undefined;
 }
 
 export class OneNightWerewolfBotDriver implements GameBotDriver {
@@ -157,11 +234,11 @@ export class OneNightWerewolfBotDriver implements GameBotDriver {
     if (!g || g.roundId !== roundId || (g.phase !== 'DAY' && g.phase !== 'VOTING')) return;
 
     const others = g.seats.filter((s) => !s.isCenter && s.occupantPlayerId !== ctx.bot.playerId);
-    const knowledge = g.myPrivateKnowledge.map((k) => k.summaryZh).join('；') || '无额外夜晚情报';
     const canVote = g.phase === 'VOTING';
 
     const phaseKey = `${g.roundId}:${g.phase}:`;
     const roundStart = ctx.bridge.getRoundStartedAt(ctx.roomCode);
+    const seatMap = onwSeatMap(g);
     const ownHint =
       formatOwnRoundHistory(snap!, ctx.bot.playerId, roundStart) ||
       this.gate.formatOwnSpokenHint(ctx.roomCode, phaseKey, ctx.bot.playerId);
@@ -169,13 +246,13 @@ export class OneNightWerewolfBotDriver implements GameBotDriver {
       difficulty: ctx.bot.difficulty,
       systemPrompt: buildReactiveSystemPrompt(
         ctx.bot,
-        '你在玩一夜终极狼人杀。狼人/爪牙要伪装好人，皮匠可以故意装狼求被投，好人要核对换位信息找出狼人。',
+        `${onwRulesManual(g)}\n策略：狼人/爪牙要编造合理好人身份与假行动；皮匠可适当装狼引票；好人要核对换位先后顺序找出天亮后的真狼人（切勿把已换走狼牌的人错投成狼）。`,
         canVote ? '投票或改票 targetNickname' : '无额外选项',
         ',"targetNickname":null或"目标昵称"',
       ),
       userPrompt:
-        `阶段：${g.phase}。我的初始角色：${g.myInitialRole ?? '未知'}。夜晚记录：${knowledge}。其他玩家：${shuffleCopy(others).map((s) => s.occupantNickname ?? '').join('、')}。\n公屏：\n${formatRecentChat(snap!, 10, roundStart, ctx.bot.playerId)}${ownHint}\n` +
-        (triggerMsg ? `刚刚「${triggerMsg.nickname}」说：“${triggerMsg.content}”。请决定你的反应。` : '天亮了，请报出你的声明或试探别人。'),
+        `${onwBoardContext(g, ctx.bot.playerId)}\n公屏：\n${formatRecentChat(snap!, 18, roundStart, ctx.bot.playerId, seatMap)}${ownHint}\n` +
+        (triggerMsg ? `刚刚「${seatMap.get(triggerMsg.playerId) ?? ''}${triggerMsg.nickname}」说：“${triggerMsg.content}”。请决定你的反应。` : '天亮了，请报出你的声明或试探别人。'),
     });
 
     const parsed = parseReactiveDecision(res);
@@ -210,8 +287,7 @@ export class OneNightWerewolfBotDriver implements GameBotDriver {
       }
     }
     if ((parsed.decision === 'act' || parsed.decision === 'speak_and_act') && ag.phase === 'VOTING' && !ag.myVoteTargetSeatId) {
-      const targetName = typeof res?.targetNickname === 'string' ? res.targetNickname.trim() : '';
-      const seat = others.find((s) => s.occupantNickname === targetName || (targetName && s.occupantNickname && targetName.includes(s.occupantNickname)));
+      const seat = resolveOnwSeat(res?.targetNickname, others, seatMap);
       if (seat) {
         ctx.bridge.executeBotGameCommand(ctx.roomCode, ctx.bot.playerId, 'submit_vote', {
           roundId,
@@ -229,20 +305,17 @@ export class OneNightWerewolfBotDriver implements GameBotDriver {
     if (others.length === 0) return;
 
     const roundStart = ctx.bridge.getRoundStartedAt(ctx.roomCode);
-    const knowledge = g.myPrivateKnowledge.map((k) => k.summaryZh).join('；') || '无额外夜晚情报';
+    const seatMap = onwSeatMap(g);
     const res = await ctx.llm.completeJson({
       difficulty: ctx.bot.difficulty,
-      systemPrompt: `${personaHeaderZh(ctx.bot)} 一夜狼人杀进入投票，请选择要投出的玩家。只输出 JSON：{"thought":"理由","targetNickname":"昵称"}`,
-      userPrompt: `我的初始角色：${g.myInitialRole}。夜晚情报：${knowledge}。可选目标：${shuffleCopy(others).map((s) => s.occupantNickname ?? '').join('、')}。\n公屏：\n${formatRecentChat(snap!, 10, roundStart, ctx.bot.playerId)}${formatOwnRoundHistory(snap!, ctx.bot.playerId, roundStart)}`,
+      systemPrompt: `${personaHeaderZh(ctx.bot)}\n${onwRulesManual(g)}\n一夜狼人杀进入最终投票，请结合换位顺序与公屏发言选出最该投出的人（若你是狼人请投好人掩护自己，若好人怀疑场上无狼可分散投票避免有人≥2票）。只输出 JSON：{"thought":"理由","targetNickname":"昵称"}`,
+      userPrompt: `${onwBoardContext(g, ctx.bot.playerId)}\n可选投票目标：${shuffleCopy(others).map((s) => `${seatMap.get(s.occupantPlayerId ?? '') ?? ''}「${s.occupantNickname ?? ''}」`).join('、')}。\n公屏：\n${formatRecentChat(snap!, 18, roundStart, ctx.bot.playerId, seatMap)}${formatOwnRoundHistory(snap!, ctx.bot.playerId, roundStart)}`,
     });
     const afterSnap = ctx.bridge.getPrivateSnapshot(ctx.roomCode, ctx.bot.playerId);
     const ag = afterSnap ? asOnw(afterSnap.game) : null;
     if (!ag || ag.roundId !== roundId || ag.phase !== 'VOTING' || ag.myVoteTargetSeatId) return;
     if (typeof res?.thought === 'string') ctx.bridge.recordBotThought(ctx.roomCode, ctx.bot.playerId, '投票阶段', res.thought);
-    const targetName = typeof res?.targetNickname === 'string' ? res.targetNickname.trim() : '';
-    const seat =
-      others.find((s) => s.occupantNickname === targetName || (targetName && s.occupantNickname && targetName.includes(s.occupantNickname))) ??
-      pickRandom(others)!;
+    const seat = resolveOnwSeat(res?.targetNickname, others, seatMap) ?? pickRandom(others)!;
     ctx.bridge.executeBotGameCommand(ctx.roomCode, ctx.bot.playerId, 'submit_vote', {
       roundId,
       targetSeatId: seat.seatId,
