@@ -442,10 +442,25 @@ function SeatBadge({ s, seat, lastVote }: { s: AvalonSnapshot; seat: AvalonSeat;
     ) : null;
   }
   if (s.phase === 'QUEST_VOTE' && seat.onTeam) {
-    return s.questVoteSubmittedIds.includes(pid) ? (
-      <ExplainBadge variant="rim" tone="speak" label="已投" title="已执行任务" body={`${seat.seatNo}号已密封提交任务选择；最后只公布成功与失败的张数，不公布是谁投的。`} />
-    ) : (
-      <ExplainBadge variant="rim" tone="off" label="未投" title="执行中" body={`${seat.seatNo}号在车上，还没有提交任务选择。`} />
+    if (pid === s.myPlayerId && s.myQuestVote !== null) {
+      return (
+        <ExplainBadge
+          variant="rim"
+          tone="speak"
+          label="已密封"
+          title="你已提交任务卡"
+          body="你的任务卡已密封投入，系统会在全员提交后随机洗混再统一公布成功/失败张数。"
+        />
+      );
+    }
+    return (
+      <ExplainBadge
+        variant="rim"
+        tone="off"
+        label="执行中"
+        title="秘密执行任务"
+        body={`${seat.seatNo}号正在秘密执行任务；为防止通过提交快慢暴露阵营，不公开谁先提交，全员密封洗混后再统一开牌。`}
+      />
     );
   }
   const v = lastVote?.votes[pid];
@@ -521,7 +536,9 @@ function CenterDisc({ s, diameter, picks, action }: { s: AvalonSnapshot; diamete
         )}
         {s.phase === 'QUEST_VOTE' && (
           <div className="tabular text-[12px] text-ivory-200/75">
-            已执行 {s.questVoteSubmittedIds.length}/{s.proposedTeam.length}
+            {s.questVoteSubmittedIds.length >= s.proposedTeam.length
+              ? '全员已密封，正在洗混任务牌…'
+              : `已密封 ${s.questVoteSubmittedIds.length}/${s.proposedTeam.length}`}
           </div>
         )}
         {s.phase === 'ASSASSINATE' && <div className="text-[12px] font-semibold text-[#e58a72]">刺客正在寻找梅林</div>}
@@ -701,7 +718,13 @@ function ActionButtons({
               蓝方骑士忠于亚瑟，执行任务只能投成功；失败票只有红方能投。
             </p>
           )}
-          {voted && <p className="text-center text-[11.5px] text-ivory-200/65">选择已密封，结果只公布成功与失败的张数。</p>}
+          {voted && (
+            <p className="text-center text-[11.5px] text-ivory-200/65">
+              {s.questVoteSubmittedIds.length >= s.proposedTeam.length
+                ? '全员已密封，正在随机洗混任务牌后统一公布张数…'
+                : '选择已密封，全员提交后随机洗混再公布成功与失败的张数。'}
+            </p>
+          )}
         </div>
       );
     }

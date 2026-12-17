@@ -189,12 +189,19 @@ afterEach(async () => {
 });
 
 async function bootAvalonServer(options: AvalonSessionOptions = {}) {
+  const mergedOptions: AvalonSessionOptions = {
+    ...options,
+    timing: {
+      questVoteRevealDelayMs: 0,
+      ...options.timing,
+    },
+  };
   const srv = createAppServer({
     port: 0,
     heartbeatIntervalMs: 0,
     timing: { gcIntervalMs: 0 },
     wsRateLimit: false,
-    extraPlugins: [createAvalonPlugin(options)],
+    extraPlugins: [createAvalonPlugin(mergedOptions)],
   });
   activeServers.push(srv);
   const info = await srv.start();
@@ -1723,5 +1730,78 @@ describe('阿瓦隆（avalon）端到端全流程集成测试', () => {
     expect(overSnaps[0]!.gameOver!.winner).toBe('good');
     expect(overSnaps[0]!.gameOver!.winReason).toBe('ASSASSIN_MISSED');
     expect(overSnaps[0]!.gameOver!.assassinTargetPlayerId).toBeNull();
+  });
+
+  it('任务暗投匿名化他人提交进度且全员投毕后经过密封洗牌缓冲再开牌，防止最后点破坏立刻暴露', async () => {
+    const fixedRoles: AvalonRoleId[] = [
+      'MERLIN',
+      'PERCIVAL',
+      'LOYAL_SERVANT',
+      'MORGANA',
+      'ASSASSIN',
+    ];
+    const { info } = await bootAvalonServer({
+      fixedRoleProvider: () => fixedRoles,
+      fixedInitialLeaderIndex: 0,
+      timing: { questVoteRevealDelayMs: 260 },
+      rng: () => 0.5,
+    });
+    const { players } = await setupAvalonRoom(info.wsUrl, 5);
+    const startMarks = marksOf(players);
+    const sid = players[0]!.client.sendGameCommand('start_round', {});
+    expect((await players[0]!.client.waitForCommandResult(sid)).event).toBe('command_ack');
+    const startSnaps = await waitAllSnapshots(players, startMarks, (s) => s.phase === 'TEAM_PROPOSE');
+    const roundId = startSnaps[0]!.roundId!;
+
+    // 1号(蓝) 与 4号(红) 出车
+    const proposeMarks = marksOf(players);
+    const pid = players[0]!.client.sendGameCommand('propose_team', {
+      roundId,
+      teamPlayerIds: [players[0]!.playerId, players[3]!.playerId],
+    });
+    expect((await players[0]!.client.waitForCommandResult(pid)).event).toBe('command_ack');
+    await waitAllSnapshots(players, proposeMarks, (s) => s.phase === 'TEAM_VOTE');
+
+    const voteMarks = marksOf(players);
+    await Promise.all(
+      players.map(async (p) => {
+        const vid = p.client.sendGameCommand('vote_team', { roundId, approve: true });
+        expect((await p.client.waitForCommandResult(vid)).event).toBe('command_ack');
+      }),
+    );
+    await waitAllSnapshots(players, voteMarks, (s) => s.phase === 'QUEST_VOTE');
+
+    // 1号蓝方先投成功 -> 其他人快照中只看到数量为 1 且绝不包含 1号真实 playerId
+    const m1 = marksOf(players);
+    const q1 = players[0]!.client.sendGameCommand('vote_quest', { roundId, success: true });
+    expect((await players[0]!.client.waitForCommandResult(q1)).event).toBe('command_ack');
+    const afterFirst = await waitAllSnapshots(
+      players,
+      m1,
+      (s) => s.questVoteSubmittedIds.length === 1,
+    );
+    expect(afterFirst[0]!.questVoteSubmittedIds).toContain(players[0]!.playerId);
+    expect(afterFirst[1]!.questVoteSubmittedIds).not.toContain(players[0]!.playerId);
+    expect(afterFirst[3]!.questVoteSubmittedIds).not.toContain(players[0]!.playerId);
+
+    // 4号红方点击破坏 -> 不得立刻跳到下一阶段，须保留在 QUEST_VOTE 密封洗牌缓冲中，再自动结算
+    const m2 = marksOf(players);
+    const q2 = players[3]!.client.sendGameCommand('vote_quest', { roundId, success: false });
+    const ack2 = await players[3]!.client.waitForCommandResult(q2);
+    expect(ack2.event).toBe('command_ack');
+    const shuffling = await waitAllSnapshots(
+      players,
+      m2,
+      (s) => s.phase === 'QUEST_VOTE' && s.questVoteSubmittedIds.length === 2,
+    );
+    expect(shuffling[0]!.questHistory).toHaveLength(0);
+
+    const revealed = await waitAllSnapshots(
+      players,
+      m2,
+      (s) => s.phase === 'TEAM_PROPOSE' && s.currentQuestNumber === 2,
+    );
+    expect(revealed[0]!.questHistory[0]!.outcome).toBe('fail');
+    expect(revealed[0]!.questHistory[0]!.failCount).toBe(1);
   });
 });

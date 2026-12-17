@@ -166,11 +166,12 @@ export class AvalonBotDriver implements GameBotDriver {
     if (
       g.phase === 'QUEST_VOTE' &&
       g.proposedTeam.includes(ctx.bot.playerId) &&
-      !g.questVoteSubmittedIds.includes(ctx.bot.playerId)
+      g.myQuestVote === null
     ) {
       const k = `questvote:${phaseKey}:${ctx.bot.playerId}`;
       if (this.mark(ctx.roomCode, k)) {
-        ctx.schedule(ctx.roomCode, k, this.gate.actionDelayMs(ctx.snapshot, ctx.bot.playerId, 3600, 6200, 900), () =>
+        // 与阵营完全无关的随机执行节奏，避免陪玩集中抢先提交造成真人最后点击暴露
+        ctx.schedule(ctx.roomCode, k, randInt(3200, 9500), () =>
           this.handleQuestVote(ctx, g.roundId!),
         );
       }

@@ -57,6 +57,8 @@ export interface AvalonTimingConfig {
   readonly teamVoteDurationMs: number;
   /** 出车任务暗投倒计时（ms），超时未投票者默认成功（零阵营泄露）。 */
   readonly questVoteDurationMs: number;
+  /** 任务暗投全员提交后的密封洗牌缓冲（ms），避免最后点击者立刻暴露（<=0 表示立即结算）。 */
+  readonly questVoteRevealDelayMs: number;
   /** 湖中仙女查验倒计时（ms），超时跳过查验进入下一轮。 */
   readonly ladyCheckDurationMs: number;
   /** 刺客终局刺杀梅林倒计时（ms），超时视为刺杀落空蓝方胜。 */
@@ -67,6 +69,7 @@ export const DEFAULT_AVALON_TIMING: AvalonTimingConfig = {
   teamProposeDurationMs: 180_000,
   teamVoteDurationMs: 75_000,
   questVoteDurationMs: 45_000,
+  questVoteRevealDelayMs: 2_600,
   ladyCheckDurationMs: 60_000,
   assassinateDurationMs: 120_000,
 };
@@ -150,6 +153,7 @@ export class AvalonSession {
   private configCustomized = false;
   private roundState: AvalonRoundState | null = null;
   private phaseTimer: ReturnType<typeof setTimeout> | null = null;
+  private questRevealTimer: ReturnType<typeof setTimeout> | null = null;
   private destroyed = false;
 
   constructor(host: GamePluginHost, options: AvalonSessionOptions = {}) {
@@ -205,6 +209,10 @@ export class AvalonSession {
     if (this.phaseTimer !== null) {
       clearTimeout(this.phaseTimer);
       this.phaseTimer = null;
+    }
+    if (this.questRevealTimer !== null) {
+      clearTimeout(this.questRevealTimer);
+      this.questRevealTimer = null;
     }
   }
 
@@ -593,8 +601,27 @@ export class AvalonSession {
       return { ok: true, messageZh: '任务执行结果已密封提交' };
     }
 
-    const messageZh = this.finalizeQuestVote(state, Date.now());
-    return { ok: true, messageZh };
+    if (this.timing.questVoteRevealDelayMs <= 0) {
+      const messageZh = this.finalizeQuestVote(state, Date.now());
+      return { ok: true, messageZh };
+    }
+
+    // 统一密封洗牌缓冲（随机抖动），杜绝最后一名点击者瞬间弹出结果导致阵营暴露
+    this.clearPhaseTimer();
+    const revealDelayMs = Math.max(
+      120,
+      Math.round(this.timing.questVoteRevealDelayMs * (0.85 + this.rng() * 0.35)),
+    );
+    state.phaseEndsAt = Date.now() + revealDelayMs;
+    this.questRevealTimer = setTimeout(() => {
+      this.questRevealTimer = null;
+      if (this.destroyed || this.roundState !== state || state.phase !== 'QUEST_VOTE') {
+        return;
+      }
+      this.finalizeQuestVote(state, Date.now());
+    }, revealDelayMs);
+    this.host.broadcastSnapshots();
+    return { ok: true, messageZh: '任务执行结果已密封提交，正在洗混任务牌...' };
   }
 
   ladyCheck(
@@ -1295,10 +1322,21 @@ export class AvalonSession {
       state.phase === 'TEAM_VOTE'
         ? state.playerOrder.filter((pid) => state.pendingTeamVotes.has(pid))
         : [];
-    const questVoteSubmittedIds =
-      state.phase === 'QUEST_VOTE'
-        ? state.proposedTeam.filter((pid) => state.pendingQuestVotes.has(pid))
-        : [];
+    // 任务暗投阶段严格匿名化他人提交进度（仅保留本人 ID + 匿名占位符），防止通过“谁最后提交”反推谁投了破坏
+    let questVoteSubmittedIds: string[] = [];
+    if (state.phase === 'QUEST_VOTE') {
+      const submittedCount = state.proposedTeam.filter((pid) =>
+        state.pendingQuestVotes.has(pid),
+      ).length;
+      const selfSubmitted = state.pendingQuestVotes.has(forPlayerId);
+      const othersCount = selfSubmitted
+        ? Math.max(0, submittedCount - 1)
+        : submittedCount;
+      questVoteSubmittedIds = selfSubmitted ? [forPlayerId] : [];
+      for (let i = 0; i < othersCount; i += 1) {
+        questVoteSubmittedIds.push(`sealed:${i + 1}`);
+      }
+    }
 
     const goodWins = state.questHistory.filter(
       (q) => q.outcome === 'success',
