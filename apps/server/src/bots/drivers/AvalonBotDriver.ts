@@ -12,6 +12,7 @@ import {
   RoomActionLedger,
   buildReactiveSystemPrompt,
   formatOwnRoundHistory,
+  formatOwnRoundThoughts,
   formatRecentChat,
   isBotMember,
   parseReactiveDecision,
@@ -89,7 +90,6 @@ function avalonBoardContext(g: AvalonSnapshot, myPlayerId: string): string {
   const votes =
     g.voteHistory.length > 0
       ? g.voteHistory
-          .slice(-6)
           .map((v) => {
             const approvers = Object.entries(v.votes)
               .filter(([, ok]) => ok)
@@ -219,6 +219,8 @@ export class AvalonBotDriver implements GameBotDriver {
     if (!g || g.roundId !== roundId || g.phase !== 'TEAM_PROPOSE' || g.leaderPlayerId !== ctx.bot.playerId) return;
 
     const roundStart = ctx.bridge.getRoundStartedAt(ctx.roomCode);
+    const roundMsgs = ctx.bridge.getRoundChatMessages(ctx.roomCode);
+    const ownThoughts = formatOwnRoundThoughts(ctx.bridge.getOwnBotThoughts(ctx.roomCode, ctx.bot.playerId));
     const seatMap = avalonSeatMap(g);
     const size = g.teamSizeRequired;
     const res = await ctx.llm.completeJson({
@@ -226,7 +228,7 @@ export class AvalonBotDriver implements GameBotDriver {
       systemPrompt:
         `${personaHeaderZh(ctx.bot)}\n${avalonRulesManual(g)}\n` +
         `你是本轮队长，需要提名 ${size} 人车队（结合历史任务成败与票型；蓝方尽量全选干净好人，红方至少塞进一名可控红方或装好人发车；梅林绝不可暴露身份）。只输出 JSON：{"thought":"考量","chat":"提名说明(36字内)","teamNicknames":["昵称1",...]}`,
-      userPrompt: `${avalonBoardContext(g, ctx.bot.playerId)}\n公屏：\n${formatRecentChat(snap!, 16, roundStart, ctx.bot.playerId, seatMap)}${formatOwnRoundHistory(snap!, ctx.bot.playerId, roundStart)}`,
+      userPrompt: `${avalonBoardContext(g, ctx.bot.playerId)}\n本局全部公屏：\n${formatRecentChat(snap!, roundStart, ctx.bot.playerId, seatMap, roundMsgs)}${formatOwnRoundHistory(snap!, ctx.bot.playerId, roundStart, roundMsgs)}${ownThoughts}`,
     });
     const afterSnap = ctx.bridge.getPrivateSnapshot(ctx.roomCode, ctx.bot.playerId);
     const ag = afterSnap ? asAvalon(afterSnap.game) : null;
@@ -268,6 +270,8 @@ export class AvalonBotDriver implements GameBotDriver {
     const g = snap ? asAvalon(snap.game) : null;
     if (!g || g.roundId !== roundId || g.phase !== 'TEAM_VOTE' || g.teamVoteSubmittedIds.includes(ctx.bot.playerId)) return;
     const roundStart = ctx.bridge.getRoundStartedAt(ctx.roomCode);
+    const roundMsgs = ctx.bridge.getRoundChatMessages(ctx.roomCode);
+    const ownThoughts = formatOwnRoundThoughts(ctx.bridge.getOwnBotThoughts(ctx.roomCode, ctx.bot.playerId));
     const seatMap = avalonSeatMap(g);
     let approve = g.rejectedCount >= 4 || g.proposedTeam.includes(ctx.bot.playerId) || Math.random() < 0.6;
     const res = await ctx.llm.completeJson({
@@ -275,7 +279,7 @@ export class AvalonBotDriver implements GameBotDriver {
       systemPrompt:
         `${personaHeaderZh(ctx.bot)}\n${avalonRulesManual(g)}\n` +
         `现在是阿瓦隆圆桌表决（连续5次否决红方直接胜，蓝方在第5次切忌再否决！）。请结合历史任务、车队成员与你的阵营决定是否赞成。只输出 JSON：{"thought":"想法","approve":true或false}`,
-      userPrompt: `${avalonBoardContext(g, ctx.bot.playerId)}\n公屏：\n${formatRecentChat(snap!, 16, roundStart, ctx.bot.playerId, seatMap)}`,
+      userPrompt: `${avalonBoardContext(g, ctx.bot.playerId)}\n本局全部公屏：\n${formatRecentChat(snap!, roundStart, ctx.bot.playerId, seatMap, roundMsgs)}${ownThoughts}`,
     });
     const afterSnap = ctx.bridge.getPrivateSnapshot(ctx.roomCode, ctx.bot.playerId);
     const ag = afterSnap ? asAvalon(afterSnap.game) : null;
@@ -320,11 +324,13 @@ export class AvalonBotDriver implements GameBotDriver {
     if (pool.length === 0) return;
 
     const roundStart = ctx.bridge.getRoundStartedAt(ctx.roomCode);
+    const roundMsgs = ctx.bridge.getRoundChatMessages(ctx.roomCode);
+    const ownThoughts = formatOwnRoundThoughts(ctx.bridge.getOwnBotThoughts(ctx.roomCode, ctx.bot.playerId));
     const seatMap = avalonSeatMap(g);
     const res = await ctx.llm.completeJson({
       difficulty: ctx.bot.difficulty,
       systemPrompt: `${personaHeaderZh(ctx.bot)}\n${avalonRulesManual(g)}\n你持有湖中仙女，请从合法目标中选1名你最想查验阵营的玩家（注意被查验者将接手湖中仙女）。只输出 JSON：{"thought":"理由","targetNickname":"昵称"}`,
-      userPrompt: `${avalonBoardContext(g, ctx.bot.playerId)}\n可查验目标：${pool.map((p) => `${p.seatIndex + 1}号「${p.nickname}」`).join('、')}。\n公屏：\n${formatRecentChat(snap!, 14, roundStart, ctx.bot.playerId, seatMap)}`,
+      userPrompt: `${avalonBoardContext(g, ctx.bot.playerId)}\n可查验目标：${pool.map((p) => `${p.seatIndex + 1}号「${p.nickname}」`).join('、')}。\n本局全部公屏：\n${formatRecentChat(snap!, roundStart, ctx.bot.playerId, seatMap, roundMsgs)}${ownThoughts}`,
     });
     const afterSnap = ctx.bridge.getPrivateSnapshot(ctx.roomCode, ctx.bot.playerId);
     const ag = afterSnap ? asAvalon(afterSnap.game) : null;
@@ -352,11 +358,13 @@ export class AvalonBotDriver implements GameBotDriver {
     const evilIds = new Set(g.knownPlayers.filter((kp) => kp.relation === 'evil').map((kp) => kp.playerId));
     const pool = g.players.filter((p) => p.playerId !== ctx.bot.playerId && !evilIds.has(p.playerId));
     const roundStart = ctx.bridge.getRoundStartedAt(ctx.roomCode);
+    const roundMsgs = ctx.bridge.getRoundChatMessages(ctx.roomCode);
+    const ownThoughts = formatOwnRoundThoughts(ctx.bridge.getOwnBotThoughts(ctx.roomCode, ctx.bot.playerId));
     const seatMap = avalonSeatMap(g);
     const res = await ctx.llm.completeJson({
       difficulty: ctx.bot.difficulty,
       systemPrompt: `${personaHeaderZh(ctx.bot)}\n${avalonRulesManual(g)}\n你是阿瓦隆刺客，蓝方已成三轮任务，请结合全盘票型、带队指引与公屏发言找出真正暗中带队的梅林并刺杀！只输出 JSON：{"thought":"推理","chat":"刺杀宣言(28字内)","targetNickname":"梅林嫌疑人昵称"}`,
-      userPrompt: `${avalonBoardContext(g, ctx.bot.playerId)}\n候选好人：${pool.map((p) => `${p.seatIndex + 1}号「${p.nickname}」`).join('、')}。\n公屏：\n${formatRecentChat(snap!, 20, roundStart, ctx.bot.playerId, seatMap)}`,
+      userPrompt: `${avalonBoardContext(g, ctx.bot.playerId)}\n候选好人：${pool.map((p) => `${p.seatIndex + 1}号「${p.nickname}」`).join('、')}。\n本局全部公屏：\n${formatRecentChat(snap!, roundStart, ctx.bot.playerId, seatMap, roundMsgs)}${ownThoughts}`,
     });
     const afterSnap = ctx.bridge.getPrivateSnapshot(ctx.roomCode, ctx.bot.playerId);
     const ag = afterSnap ? asAvalon(afterSnap.game) : null;
@@ -374,9 +382,11 @@ export class AvalonBotDriver implements GameBotDriver {
 
     const phaseKey = `${g.roundId}:${g.currentQuestNumber}:${g.rejectedCount}:${g.phase}`;
     const roundStart = ctx.bridge.getRoundStartedAt(ctx.roomCode);
+    const roundMsgs = ctx.bridge.getRoundChatMessages(ctx.roomCode);
+    const ownThoughts = formatOwnRoundThoughts(ctx.bridge.getOwnBotThoughts(ctx.roomCode, ctx.bot.playerId));
     const seatMap = avalonSeatMap(g);
     const ownHint =
-      formatOwnRoundHistory(snap!, ctx.bot.playerId, roundStart) ||
+      formatOwnRoundHistory(snap!, ctx.bot.playerId, roundStart, roundMsgs) ||
       this.gate.formatOwnSpokenHint(ctx.roomCode, phaseKey, ctx.bot.playerId);
     const res = await ctx.llm.completeJson({
       difficulty: ctx.bot.difficulty,
@@ -386,7 +396,7 @@ export class AvalonBotDriver implements GameBotDriver {
         g.phase === 'TEAM_VOTE' ? '在表决期同意或反对 approve:true|false' : '无额外选项',
         ',"approve":null或true或false',
       ),
-      userPrompt: `${avalonBoardContext(g, ctx.bot.playerId)}\n刚刚「${seatMap.get(message.playerId) ?? ''}${message.nickname}」说：“${message.content}”。\n近期公屏：\n${formatRecentChat(snap!, 16, roundStart, ctx.bot.playerId, seatMap)}${ownHint}`,
+      userPrompt: `${avalonBoardContext(g, ctx.bot.playerId)}\n刚刚「${seatMap.get(message.playerId) ?? ''}${message.nickname}」说：“${message.content}”。\n本局全部公屏：\n${formatRecentChat(snap!, roundStart, ctx.bot.playerId, seatMap, roundMsgs)}${ownHint}${ownThoughts}`,
     });
     const parsed = parseReactiveDecision(res);
     const afterSnap = ctx.bridge.getPrivateSnapshot(ctx.roomCode, ctx.bot.playerId);

@@ -153,7 +153,7 @@ interface ClassicRoundState {
   } | null;
 }
 
-const MAX_WOLF_CHAT_MESSAGES = 60;
+const MAX_WOLF_CHAT_MESSAGES = 500;
 const WOLF_CHAT_RATE_WINDOW_MS = 3_000;
 const WOLF_CHAT_RATE_MAX_MESSAGES = 5;
 const WOLF_EMPTY_KILL_SENTINEL = '__EMPTY__';

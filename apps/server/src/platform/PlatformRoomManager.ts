@@ -51,8 +51,8 @@ import type { GamePluginRegistry } from './GamePluginRegistry.js';
 const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const DEFAULT_MAX_ROOMS = 500;
 const MAX_COMMAND_CACHE_PER_PLAYER = 128;
-const MAX_ROOM_CHAT_MESSAGES = 80;
-const MAX_BOT_THOUGHTS_PER_ROUND = 80;
+const MAX_ROOM_CHAT_MESSAGES = 500;
+const MAX_BOT_THOUGHTS_PER_ROUND = 500;
 const CHAT_RATE_WINDOW_MS = 3_000;
 const CHAT_RATE_MAX_MESSAGES = 5;
 const TERMINAL_PHASES = new Set(['GAME_OVER', 'RESOLUTION', 'RESULT']);
@@ -90,8 +90,10 @@ interface PublicRoom {
   /** 仅由真人玩家操作更新的活跃时间戳，防止孤儿房陪玩自循环永远不回收。 */
   lastHumanActivityAt: number;
   mediaPolicy: MediaPolicy;
-  /** 房间公共文字聊天环形缓冲（最近 80 条），断线重连自动恢复。 */
+  /** 房间公共文字聊天环形缓冲（最近 500 条），断线重连自动恢复。 */
   readonly chatMessages: RoomChatMessage[];
+  /** 当前对局完整公屏聊天记录（供智能陪玩读取当局全部上下文，绝不截断，再开新局时清空）。 */
+  readonly roundChatMessages: RoomChatMessage[];
   /** 本局智能陪玩私有内心独白（局内严格保密，仅在终局阶段公开用于赛后复盘）。 */
   readonly botThoughts: BotThoughtEntry[];
   /** 当前对局开局时间戳（毫秒），用于跨局彻底隔离公屏上下文，避免旧局发言污染新局。 */
@@ -250,6 +252,15 @@ export class PlatformRoomManager {
           return [...room.members.values()].some((m) => !m.isBot && m.isConnected);
         },
         getRoundStartedAt: (roomCode) => this.rooms.get(roomCode)?.roundStartedAt ?? 0,
+        getRoundChatMessages: (roomCode) => {
+          const room = this.rooms.get(roomCode);
+          return room ? [...room.roundChatMessages] : [];
+        },
+        getOwnBotThoughts: (roomCode, botPlayerId) => {
+          const room = this.rooms.get(roomCode);
+          if (!room) return [];
+          return room.botThoughts.filter((t) => t.playerId === botPlayerId);
+        },
         executeBotGameCommand: (roomCode, botPlayerId, action, payload) =>
           this.executeBotGameCommand(roomCode, botPlayerId, action, payload),
         executeBotChat: (roomCode, botPlayerId, content) =>
@@ -695,6 +706,7 @@ export class PlatformRoomManager {
       lastHumanActivityAt: now,
       mediaPolicy: { ...session.getMediaPolicy() },
       chatMessages: [],
+      roundChatMessages: [],
       botThoughts: [],
       roundStartedAt: 0,
       hasCompletedRound: false,
@@ -1114,6 +1126,9 @@ export class PlatformRoomManager {
           room.chatMessages.push(chatMsg);
           if (room.chatMessages.length > MAX_ROOM_CHAT_MESSAGES) {
             room.chatMessages.shift();
+          }
+          if (room.session.getPhase() !== 'LOBBY') {
+            room.roundChatMessages.push(chatMsg);
           }
           this.broadcastToRoom(room, {
             event: 'room_chat_message',
@@ -1535,6 +1550,9 @@ export class PlatformRoomManager {
     if (room.chatMessages.length > MAX_ROOM_CHAT_MESSAGES) {
       room.chatMessages.shift();
     }
+    if (room.session.getPhase() !== 'LOBBY') {
+      room.roundChatMessages.push(chatMsg);
+    }
     this.broadcastToRoom(room, {
       event: 'room_chat_message',
       roomCode: room.roomCode,
@@ -1598,6 +1616,7 @@ export class PlatformRoomManager {
     }
     if (enteringActive) {
       room.roundStartedAt = Date.now();
+      room.roundChatMessages.length = 0;
       room.botThoughts.length = 0;
       if (room.hasCompletedRound) {
         // 再开新局时彻底清空上一局公屏聊天，杜绝旧局复盘与角色信息污染新一局

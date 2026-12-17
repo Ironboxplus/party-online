@@ -1,4 +1,4 @@
-import type { BotDifficulty, GenericRoomSnapshot, PlayableGameId, RoomChatMessage } from '@online/shared';
+import type { BotDifficulty, BotThoughtEntry, GenericRoomSnapshot, PlayableGameId, RoomChatMessage } from '@online/shared';
 import type { GamePluginCommandOutcome } from '../platform/GamePlugin.js';
 import type { FreeGlmClient } from './FreeGlmClient.js';
 import type { BotPersona } from './personas.js';
@@ -16,6 +16,10 @@ export interface BotRoomBridge {
   getRoomBots(roomCode: string): readonly BotMemberInfo[];
   hasConnectedHuman(roomCode: string): boolean;
   getRoundStartedAt(roomCode: string): number;
+  /** 获取当前对局自开局以来的全部公屏聊天记录（当局绝不截断）。 */
+  getRoundChatMessages(roomCode: string): readonly RoomChatMessage[];
+  /** 获取当前对局该陪玩自己的全部历史内心独白（严格按 botPlayerId 隔离，不泄露他人）。 */
+  getOwnBotThoughts(roomCode: string, botPlayerId: string): readonly BotThoughtEntry[];
   executeBotGameCommand(
     roomCode: string,
     botPlayerId: string,

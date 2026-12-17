@@ -9,7 +9,7 @@ import {
   type RoomChatMessage,
 } from '@online/shared';
 import type { BotDriverContext, GameBotDriver } from '../types.js';
-import { personaHeaderZh, pickRandom, randInt } from './shared.js';
+import { formatOwnRoundThoughts, formatRecentChat, personaHeaderZh, pickRandom, randInt } from './shared.js';
 
 function asMine(game: Record<string, unknown>): MegaMinesweeperSnapshot | null {
   return typeof game.phase === 'string' && typeof game.board === 'object' && game.board !== null && Array.isArray(game.players)
@@ -62,10 +62,17 @@ export class MegaMinesweeperBotDriver implements GameBotDriver {
 
     const roundId = g.roundId;
     ctx.schedule(ctx.roomCode, `ms_chat:${ctx.bot.playerId}`, randInt(1000, 2400), async () => {
+      const snap = ctx.bridge.getPrivateSnapshot(ctx.roomCode, ctx.bot.playerId);
+      const cg = snap ? asMine(snap.game) : null;
+      if (!cg || cg.roundId !== roundId || cg.phase !== 'PLAYING') return;
+      const roundStart = ctx.bridge.getRoundStartedAt(ctx.roomCode);
+      const roundMsgs = ctx.bridge.getRoundChatMessages(ctx.roomCode);
+      const ownThoughts = formatOwnRoundThoughts(ctx.bridge.getOwnBotThoughts(ctx.roomCode, ctx.bot.playerId));
+      const standings = cg.players.map((p) => `${p.nickname}(${p.score}分)`).join('、');
       const res = await ctx.llm.completeJson({
         difficulty: ctx.bot.difficulty,
-        systemPrompt: `${personaHeaderZh(ctx.bot)} 你们正在玩大屏多人竞技扫雷，真人刚发了言。可选择 silent(专心扫雷不理) 或 speak(简短回一句15字内)。输出 JSON：{"thought":"想法","decision":"silent|speak","chat":"回复"}`,
-        userPrompt: `「${message.nickname}」说：“${message.content}”`,
+        systemPrompt: `${personaHeaderZh(ctx.bot)} 你们正在玩大屏多人竞技扫雷，真人刚发了言。可选择 silent(专心扫雷不理) 或 speak(简短回一句20字内)。输出 JSON：{"thought":"想法","decision":"silent|speak","chat":"回复"}`,
+        userPrompt: `当前比分：${standings}。\n本局全部公屏：\n${formatRecentChat(snap!, roundStart, ctx.bot.playerId, undefined, roundMsgs)}${ownThoughts}\n刚刚「${message.nickname}」说：“${message.content}”`,
       });
       const afterSnap = ctx.bridge.getPrivateSnapshot(ctx.roomCode, ctx.bot.playerId);
       const ag = afterSnap ? asMine(afterSnap.game) : null;

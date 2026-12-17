@@ -12,6 +12,7 @@ import {
   RoomActionLedger,
   buildReactiveSystemPrompt,
   formatOwnRoundHistory,
+  formatOwnRoundThoughts,
   formatRecentChat,
   hasHumanReady,
   isBotMember,
@@ -238,9 +239,11 @@ export class OneNightWerewolfBotDriver implements GameBotDriver {
 
     const phaseKey = `${g.roundId}:${g.phase}:`;
     const roundStart = ctx.bridge.getRoundStartedAt(ctx.roomCode);
+    const roundMsgs = ctx.bridge.getRoundChatMessages(ctx.roomCode);
+    const ownThoughts = formatOwnRoundThoughts(ctx.bridge.getOwnBotThoughts(ctx.roomCode, ctx.bot.playerId));
     const seatMap = onwSeatMap(g);
     const ownHint =
-      formatOwnRoundHistory(snap!, ctx.bot.playerId, roundStart) ||
+      formatOwnRoundHistory(snap!, ctx.bot.playerId, roundStart, roundMsgs) ||
       this.gate.formatOwnSpokenHint(ctx.roomCode, phaseKey, ctx.bot.playerId);
     const res = await ctx.llm.completeJson({
       difficulty: ctx.bot.difficulty,
@@ -251,7 +254,7 @@ export class OneNightWerewolfBotDriver implements GameBotDriver {
         ',"targetNickname":null或"目标昵称"',
       ),
       userPrompt:
-        `${onwBoardContext(g, ctx.bot.playerId)}\n公屏：\n${formatRecentChat(snap!, 18, roundStart, ctx.bot.playerId, seatMap)}${ownHint}\n` +
+        `${onwBoardContext(g, ctx.bot.playerId)}\n本局全部公屏：\n${formatRecentChat(snap!, roundStart, ctx.bot.playerId, seatMap, roundMsgs)}${ownHint}${ownThoughts}\n` +
         (triggerMsg ? `刚刚「${seatMap.get(triggerMsg.playerId) ?? ''}${triggerMsg.nickname}」说：“${triggerMsg.content}”。请决定你的反应。` : '天亮了，请报出你的声明或试探别人。'),
     });
 
@@ -305,11 +308,13 @@ export class OneNightWerewolfBotDriver implements GameBotDriver {
     if (others.length === 0) return;
 
     const roundStart = ctx.bridge.getRoundStartedAt(ctx.roomCode);
+    const roundMsgs = ctx.bridge.getRoundChatMessages(ctx.roomCode);
+    const ownThoughts = formatOwnRoundThoughts(ctx.bridge.getOwnBotThoughts(ctx.roomCode, ctx.bot.playerId));
     const seatMap = onwSeatMap(g);
     const res = await ctx.llm.completeJson({
       difficulty: ctx.bot.difficulty,
       systemPrompt: `${personaHeaderZh(ctx.bot)}\n${onwRulesManual(g)}\n一夜狼人杀进入最终投票，请结合换位顺序与公屏发言选出最该投出的人（若你是狼人请投好人掩护自己，若好人怀疑场上无狼可分散投票避免有人≥2票）。只输出 JSON：{"thought":"理由","targetNickname":"昵称"}`,
-      userPrompt: `${onwBoardContext(g, ctx.bot.playerId)}\n可选投票目标：${shuffleCopy(others).map((s) => `${seatMap.get(s.occupantPlayerId ?? '') ?? ''}「${s.occupantNickname ?? ''}」`).join('、')}。\n公屏：\n${formatRecentChat(snap!, 18, roundStart, ctx.bot.playerId, seatMap)}${formatOwnRoundHistory(snap!, ctx.bot.playerId, roundStart)}`,
+      userPrompt: `${onwBoardContext(g, ctx.bot.playerId)}\n可选投票目标：${shuffleCopy(others).map((s) => `${seatMap.get(s.occupantPlayerId ?? '') ?? ''}「${s.occupantNickname ?? ''}」`).join('、')}。\n本局全部公屏：\n${formatRecentChat(snap!, roundStart, ctx.bot.playerId, seatMap, roundMsgs)}${formatOwnRoundHistory(snap!, ctx.bot.playerId, roundStart, roundMsgs)}${ownThoughts}`,
     });
     const afterSnap = ctx.bridge.getPrivateSnapshot(ctx.roomCode, ctx.bot.playerId);
     const ag = afterSnap ? asOnw(afterSnap.game) : null;

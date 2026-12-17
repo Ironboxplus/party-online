@@ -1,5 +1,5 @@
 import zlib from 'node:zlib';
-import type { BotDifficulty, DrawStroke, GenericRoomSnapshot, RoomChatMessage } from '@online/shared';
+import type { BotDifficulty, BotThoughtEntry, DrawStroke, GenericRoomSnapshot, RoomChatMessage } from '@online/shared';
 import type { BotMemberInfo } from '../types.js';
 
 export type ReactiveDecisionKind = 'silent' | 'speak' | 'act' | 'speak_and_act';
@@ -25,16 +25,14 @@ export function personaHeaderZh(bot: BotMemberInfo): string {
   return `你是「${bot.nickname}」（风格：${bot.persona.labelZh}——${bot.persona.styleZh}）。${difficultyPromptZh(bot.difficulty)} 严禁透露自己是机器人或模型，必须严格遵守本局规则、板子配置与真实座位号，绝不编造本局不存在的角色、技能或他人发言；公屏发言简短自然（12~50字），像真实桌游玩家一样有理有据。`;
 }
 
-export function formatRecentChat(
-  snapshot: GenericRoomSnapshot,
-  limit = 18,
-  minSentAt = 0,
+/** 格式化当前对局的全部公屏聊天记录（禁止截断，完整保留当局每一条发言）。 */
+export function formatFullRoundChat(
+  messages: readonly RoomChatMessage[],
   selfPlayerId?: string,
   seatLabelByPlayerId?: ReadonlyMap<string, string>,
 ): string {
-  const msgs = snapshot.room.chatMessages.filter((m) => m.sentAt >= minSentAt).slice(-limit);
-  if (msgs.length === 0) return '（本局公屏暂无发言）';
-  return msgs
+  if (messages.length === 0) return '（本局公屏暂无发言）';
+  return messages
     .map((m) => {
       const seatPrefix = seatLabelByPlayerId?.get(m.playerId);
       const speaker = seatPrefix ? `${seatPrefix}「${m.nickname}」` : m.nickname;
@@ -43,18 +41,34 @@ export function formatRecentChat(
     .join('\n');
 }
 
-/** 汇总该陪玩在本局公屏已说过的话（跨阶段保留），防止轻量模型忘记自己前面跳过的身份或前后自相矛盾。 */
+export function formatRecentChat(
+  snapshot: GenericRoomSnapshot,
+  minSentAt = 0,
+  selfPlayerId?: string,
+  seatLabelByPlayerId?: ReadonlyMap<string, string>,
+  roundMessages?: readonly RoomChatMessage[],
+): string {
+  const msgs = roundMessages ?? snapshot.room.chatMessages.filter((m) => m.sentAt >= minSentAt);
+  return formatFullRoundChat(msgs, selfPlayerId, seatLabelByPlayerId);
+}
+
+/** 汇总该陪玩在本局公屏已说过的全部话（当局不截断），防止模型忘记自己前面跳过的身份或前后自相矛盾。 */
 export function formatOwnRoundHistory(
   snapshot: GenericRoomSnapshot,
   botPlayerId: string,
   minSentAt = 0,
-  limit = 5,
+  roundMessages?: readonly RoomChatMessage[],
 ): string {
-  const own = snapshot.room.chatMessages
-    .filter((m) => m.sentAt >= minSentAt && m.playerId === botPlayerId)
-    .slice(-limit);
+  const source = roundMessages ?? snapshot.room.chatMessages.filter((m) => m.sentAt >= minSentAt);
+  const own = source.filter((m) => m.playerId === botPlayerId);
   if (own.length === 0) return '';
-  return `\n你本局自己说过的话（标有「你自己」的都是你本人，务必保持立场前后一致、不要和自己打架）：\n${own.map((m) => `- ${m.content}`).join('\n')}`;
+  return `\n你本局自己说过的全部发言（标有「你自己」的都是你本人，务必保持立场前后一致、不要和自己打架）：\n${own.map((m) => `- ${m.content}`).join('\n')}`;
+}
+
+/** 汇总该陪玩自己本局记录过的全部内心思考轨迹（严格按本人隔离，当局不截断）。 */
+export function formatOwnRoundThoughts(thoughts: readonly BotThoughtEntry[]): string {
+  if (thoughts.length === 0) return '';
+  return `\n你本局此前的全部内心推理记录（仅你本人可见，保持推理连贯）：\n${thoughts.map((t) => `- [${t.phase}] ${t.thought}`).join('\n')}`;
 }
 
 export function isBotMember(snapshot: GenericRoomSnapshot, playerId: string): boolean {
@@ -323,13 +337,13 @@ export class ChatEngagementGate {
     return randInt(baseMinMs, baseMaxMs) + idx * stepMs;
   }
 
-  /** 提示模型自己在本阶段已说过的话，避免原话复读。 */
+  /** 提示模型自己在本阶段已说过的全部话，避免原话复读。 */
   formatOwnSpokenHint(roomCode: string, phaseKey: string, botPlayerId: string): string {
     const cur = this.roomStreak.get(roomCode);
     if (!cur || cur.phaseKey !== phaseKey) return '';
     const lines = cur.spokenLinesByBot.get(botPlayerId);
     if (!lines || lines.length === 0) return '';
-    return `\n你本阶段已经说过：「${lines.slice(-3).join('」/「')}」。请换新角度推进讨论，避免原话复读。`;
+    return `\n你本阶段已经说过：「${lines.join('」/「')}」。请换新角度推进讨论，避免原话复读。`;
   }
 
   shouldTriggerOnChat(
@@ -414,7 +428,6 @@ export class ChatEngagementGate {
     entry.spokenCountByBot.set(botPlayerId, used + 1);
     const lines = entry.spokenLinesByBot.get(botPlayerId) ?? [];
     lines.push(trimmed);
-    if (lines.length > 5) lines.shift();
     entry.spokenLinesByBot.set(botPlayerId, lines);
     return true;
   }

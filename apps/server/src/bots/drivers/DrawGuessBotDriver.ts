@@ -3,6 +3,7 @@ import type { DrawGuessSnapshot, DrawStroke, RoomChatMessage } from '@online/sha
 import type { BotDriverContext, GameBotDriver } from '../types.js';
 import {
   RoomActionLedger,
+  formatRecentChat,
   personaHeaderZh,
   pickRandom,
   randInt,
@@ -191,17 +192,25 @@ export class DrawGuessBotDriver implements GameBotDriver {
     if (g.isMyTurnToDraw || g.guessedPlayerIds.includes(ctx.bot.playerId) || g.strokes.length === 0) return;
 
     const png = renderDrawStrokesToPngDataUrl(g.strokes);
+    const roundStart = ctx.bridge.getRoundStartedAt(ctx.roomCode);
+    const roundMsgs = ctx.bridge.getRoundChatMessages(ctx.roomCode);
+    const wrongGuesses = g.recentGuesses
+      .filter((x) => x.kind === 'guess')
+      .map((x) => `${x.nickname ?? '有人'}:${x.text}`)
+      .join('、');
     const hintParts = [
       g.wordLengthHint ? `字数：${g.wordLengthHint}个字` : '',
       g.wordCategoryHint ? `类别：${g.wordCategoryHint}` : '',
+      wrongGuesses ? `已猜错的词（不要重复猜）：${wrongGuesses}` : '',
       extraHint ? `刚刚玩家提示：“${extraHint}”` : '',
     ]
       .filter(Boolean)
-      .join('，');
+      .join('；');
+    const fullChat = roundMsgs.length > 0 ? `\n本局全部公屏：\n${formatRecentChat(snap!, roundStart, ctx.bot.playerId, undefined, roundMsgs)}` : '';
 
     const rawGuess = await ctx.llm.guessImage({
       pngDataUrl: png,
-      prompt: `${personaHeaderZh(ctx.bot)} 你在玩你画我猜，看这幅简笔画猜一个中文词语。${hintParts ? `线索：${hintParts}。` : ''}直接输出你猜的 2~5 字中文词，不要解释也不要标点。`,
+      prompt: `${personaHeaderZh(ctx.bot)} 你在玩你画我猜，看这幅简笔画猜一个中文词语。${hintParts ? `线索：${hintParts}。` : ''}${fullChat}\n直接输出你猜的 2~5 字中文词，不要解释也不要标点。`,
     });
     if (!rawGuess) return;
     const afterSnap = ctx.bridge.getPrivateSnapshot(ctx.roomCode, ctx.bot.playerId);

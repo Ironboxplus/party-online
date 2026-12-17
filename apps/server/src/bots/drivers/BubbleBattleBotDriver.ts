@@ -11,7 +11,7 @@ import {
   type RoomChatMessage,
 } from '@online/shared';
 import type { BotDriverContext, GameBotDriver } from '../types.js';
-import { personaHeaderZh, randInt } from './shared.js';
+import { formatOwnRoundThoughts, formatRecentChat, personaHeaderZh, randInt } from './shared.js';
 
 function asBubble(game: Record<string, unknown>): BubbleBattleSnapshot | null {
   return typeof game.phase === 'string' && Array.isArray(game.players) && 'difficulty' in game
@@ -60,10 +60,17 @@ export class BubbleBattleBotDriver implements GameBotDriver {
 
     const roundId = g.roundId;
     ctx.schedule(ctx.roomCode, `bb_chat:${ctx.bot.playerId}`, randInt(1100, 2600), async () => {
+      const snap = ctx.bridge.getPrivateSnapshot(ctx.roomCode, ctx.bot.playerId);
+      const cg = snap ? asBubble(snap.game) : null;
+      if (!cg || cg.roundId !== roundId || cg.phase !== 'PLAYING') return;
+      const roundStart = ctx.bridge.getRoundStartedAt(ctx.roomCode);
+      const roundMsgs = ctx.bridge.getRoundChatMessages(ctx.roomCode);
+      const ownThoughts = formatOwnRoundThoughts(ctx.bridge.getOwnBotThoughts(ctx.roomCode, ctx.bot.playerId));
+      const standings = cg.players.map((p) => `${p.nickname}(${p.alive ? `${p.score}分` : '已出局'})`).join('、');
       const res = await ctx.llm.completeJson({
         difficulty: ctx.bot.difficulty,
-        systemPrompt: `${personaHeaderZh(ctx.bot)} 你们正在激战火拼泡泡龙，真人刚在公屏说了话。可选择 silent(专心打不理) 或 speak(简短回一句15字内)。输出 JSON：{"thought":"想法","decision":"silent|speak","chat":"回复"}`,
-        userPrompt: `「${message.nickname}」说：“${message.content}”`,
+        systemPrompt: `${personaHeaderZh(ctx.bot)} 你们正在激战火拼泡泡龙（同色3消并向对手发攻击行，最后存活获胜），真人刚在公屏说了话。可选择 silent(专心打不理) 或 speak(简短回一句20字内)。输出 JSON：{"thought":"想法","decision":"silent|speak","chat":"回复"}`,
+        userPrompt: `当前战况：${standings}。\n本局全部公屏：\n${formatRecentChat(snap!, roundStart, ctx.bot.playerId, undefined, roundMsgs)}${ownThoughts}\n刚刚「${message.nickname}」说：“${message.content}”`,
       });
       const afterSnap = ctx.bridge.getPrivateSnapshot(ctx.roomCode, ctx.bot.playerId);
       const ag = afterSnap ? asBubble(afterSnap.game) : null;
