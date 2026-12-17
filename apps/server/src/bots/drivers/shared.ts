@@ -189,6 +189,19 @@ export function randInt(min: number, max: number): number {
   return min + Math.floor(Math.random() * Math.max(1, max - min + 1));
 }
 
+/** 按阶段倒计时动态收紧必做动作的推理超时，确保在阶段结束前至少留出安全缓冲完成提交。 */
+export function phaseDeadlineTimeoutMs(
+  phaseEndsAt: number | null | undefined,
+  maxMs: number,
+  reserveMs = 6_000,
+): number {
+  if (typeof phaseEndsAt !== 'number' || !Number.isFinite(phaseEndsAt)) return maxMs;
+  const msLeft = phaseEndsAt - Date.now();
+  if (msLeft <= 2_000) return 1_000;
+  const budget = msLeft - Math.min(reserveMs, Math.floor(msLeft * 0.4));
+  return Math.max(1_500, Math.min(maxMs, budget));
+}
+
 export function pickRandom<T>(items: readonly T[]): T | null {
   if (items.length === 0) return null;
   return items[Math.floor(Math.random() * items.length)] ?? null;

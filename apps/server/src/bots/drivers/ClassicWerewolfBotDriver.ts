@@ -12,6 +12,7 @@ import {
   isBotMember,
   parseReactiveDecision,
   personaHeaderZh,
+  phaseDeadlineTimeoutMs,
   pickRandom,
   randInt,
   resolvePlayerId,
@@ -419,6 +420,8 @@ export class ClassicWerewolfBotDriver implements GameBotDriver {
       '（暂无狼聊）';
     const res = await ctx.llm.completeJson({
       difficulty: ctx.bot.difficulty,
+      priority: 'high',
+      timeoutMs: phaseDeadlineTimeoutMs(g.phaseEndsAt, 22_000),
       systemPrompt:
         `${personaHeaderZh(ctx.bot)}\n${classicRulesManual(g)}\n` +
         `你是狼人，正在夜晚与队友商量刀人（优先刀疑似神职或带队好人，也可战术空刀）。可选择 silent(不说话)/speak(狼聊)/act(直接定刀口或改刀口)/speak_and_act(边说边定刀口)。只输出 JSON：{"thought":"内心想法","decision":"speak_and_act","wolfChat":"简短狼聊(24字内)","targetNickname":"目标昵称"}`,
@@ -462,6 +465,8 @@ export class ClassicWerewolfBotDriver implements GameBotDriver {
     const seatMap = classicSeatMap(g);
     const res = await ctx.llm.completeJson({
       difficulty: ctx.bot.difficulty,
+      priority: 'high',
+      timeoutMs: phaseDeadlineTimeoutMs(g.phaseEndsAt, 22_000),
       systemPrompt: `${personaHeaderZh(ctx.bot)}\n${classicRulesManual(g)}\n你是预言家，请结合场上发言与局势选一名最想查验的玩家。只输出 JSON：{"thought":"原因","targetNickname":"昵称"}`,
       userPrompt: `${classicBoardContext(g, ctx.bot.playerId)}\n可查验目标：${pool.map((p) => `${p.seatIndex + 1}号「${p.nickname}」`).join('、')}。\n本局全部公屏：\n${formatRecentChat(snap!, roundStart, ctx.bot.playerId, seatMap, roundMsgs)}${ownThoughts}`,
     });
@@ -488,6 +493,8 @@ export class ClassicWerewolfBotDriver implements GameBotDriver {
       const seatMap = classicSeatMap(g);
       const res = await ctx.llm.completeJson({
         difficulty: ctx.bot.difficulty,
+        priority: 'high',
+        timeoutMs: phaseDeadlineTimeoutMs(g.phaseEndsAt, 22_000),
         systemPrompt: `${personaHeaderZh(ctx.bot)}\n${classicRulesManual(g)}\n你是守卫，每晚选1名存活玩家守护（不可连守同一人；若想空守防同守同救奶穿可填 null）。优先守护已跳出的真预言家或关键神职。只输出 JSON：{"thought":"理由","targetNickname":null或"昵称"}`,
         userPrompt: `${classicBoardContext(g, ctx.bot.playerId)}\n今晚合法守护目标（已自动排除昨晚守过的人）：${pool.map((p) => `${p.seatIndex + 1}号「${p.nickname}」`).join('、')}。\n本局全部公屏：\n${formatRecentChat(snap!, roundStart, ctx.bot.playerId, seatMap, roundMsgs)}${ownThoughts}`,
       });
@@ -522,6 +529,8 @@ export class ClassicWerewolfBotDriver implements GameBotDriver {
     const seatMap = classicSeatMap(g);
     const res = await ctx.llm.completeJson({
       difficulty: ctx.bot.difficulty,
+      priority: 'high',
+      timeoutMs: phaseDeadlineTimeoutMs(g.phaseEndsAt, 22_000),
       systemPrompt:
         `${personaHeaderZh(ctx.bot)}\n${classicRulesManual(g)}\n` +
         `你是女巫：同夜不可同时开解药与毒药；首夜通常倾向救人（除非考虑同守同救风险）；毒药慎重使用（被你毒死的猎人无法开枪）。只输出 JSON：{"thought":"想法","useAntidote":true或false,"poisonNickname":null或"昵称"}`,
@@ -567,6 +576,8 @@ export class ClassicWerewolfBotDriver implements GameBotDriver {
     const seatMap = classicSeatMap(g);
     const res = await ctx.llm.completeJson({
       difficulty: ctx.bot.difficulty,
+      priority: 'high',
+      timeoutMs: phaseDeadlineTimeoutMs(g.phaseEndsAt, 22_000),
       systemPrompt:
         `${personaHeaderZh(ctx.bot)}\n${classicRulesManual(g)}\n` +
         `现在是首日警长投票：警长拥有1.5票。好人请把票投给发言最像真预言家/逻辑最好的警上候选人；狼人可酌情投给上警狼队友或混淆视听（也可填 null 弃票）。只输出 JSON：{"thought":"投票理由","candidateNickname":null或"候选人昵称"}`,
@@ -600,6 +611,8 @@ export class ClassicWerewolfBotDriver implements GameBotDriver {
     const seatMap = classicSeatMap(g);
     const res = await ctx.llm.completeJson({
       difficulty: ctx.bot.difficulty,
+      priority: 'high',
+      timeoutMs: phaseDeadlineTimeoutMs(g.phaseEndsAt, 22_000),
       systemPrompt: `${personaHeaderZh(ctx.bot)}\n${classicRulesManual(g)}\n你是出局的猎人，可以开枪带走一名最可疑的狼人（如果担心误伤好人也可填 null 压枪不开枪）。只输出 JSON：{"thought":"理由","targetNickname":null或"昵称"}`,
       userPrompt: `${classicBoardContext(g, ctx.bot.playerId)}\n存活可选目标：${alive.map((p) => `${p.seatIndex + 1}号「${p.nickname}」`).join('、')}。\n本局全部公屏：\n${formatRecentChat(snap!, roundStart, ctx.bot.playerId, seatMap, roundMsgs)}${ownThoughts}`,
     });
@@ -629,6 +642,8 @@ export class ClassicWerewolfBotDriver implements GameBotDriver {
     const seatMap = classicSeatMap(g);
     const res = await ctx.llm.completeJson({
       difficulty: ctx.bot.difficulty,
+      priority: 'high',
+      timeoutMs: phaseDeadlineTimeoutMs(g.phaseEndsAt, 22_000),
       systemPrompt:
         `${personaHeaderZh(ctx.bot)}\n${classicRulesManual(g)}\n` +
         `你是即将出局的警长，需决定把警徽（1.5票）移交给哪位存活玩家，或填 null 撕毁警徽。好人优先交给确认的好人/金水，狼人优先交给狼队友。只输出 JSON：{"thought":"理由","targetNickname":null或"昵称"}`,
@@ -662,6 +677,8 @@ export class ClassicWerewolfBotDriver implements GameBotDriver {
 
     const res = await ctx.llm.completeJson({
       difficulty: ctx.bot.difficulty,
+      priority: 'high',
+      timeoutMs: phaseDeadlineTimeoutMs(g.phaseEndsAt, 24_000),
       systemPrompt: `${personaHeaderZh(ctx.bot)}\n${classicRulesManual(g)}\n你刚被白天公投放逐，现在是你的遗言环节。${roleHint} 发一句 15~55 字有情绪、有信息量的遗言。只输出 JSON：{"thought":"内心想法","chat":"遗言内容"}`,
       userPrompt: `${classicBoardContext(g, ctx.bot.playerId)}\n本局全部公屏：\n${formatRecentChat(snap!, roundStart, ctx.bot.playerId, seatMap, roundMsgs)}${formatOwnRoundHistory(snap!, ctx.bot.playerId, roundStart, roundMsgs)}${ownThoughts}`,
     });
@@ -815,6 +832,8 @@ export class ClassicWerewolfBotDriver implements GameBotDriver {
     const shuffledPool = shuffleCopy(pool);
     const res = await ctx.llm.completeJson({
       difficulty: ctx.bot.difficulty,
+      priority: 'high',
+      timeoutMs: phaseDeadlineTimeoutMs(g.phaseEndsAt, 24_000),
       systemPrompt: `${personaHeaderZh(ctx.bot)}\n${classicRulesManual(g)}\n现在进入${g.phase === 'PK_VOTE' ? '平票PK复投' : '白天公投'}，请结合场上局势与发言选择放逐目标（狼人尽量别投队友）。只输出 JSON：{"thought":"投票理由(20字内)","targetNickname":"目标昵称"}`,
       userPrompt: `${classicBoardContext(g, ctx.bot.playerId)}\n可选放逐候选人：${shuffledPool.map((p) => `${p.seatIndex + 1}号「${p.nickname}」`).join('、')}。\n本局全部公屏：\n${formatRecentChat(snap!, roundStart, ctx.bot.playerId, seatMap, roundMsgs)}${formatOwnRoundHistory(snap!, ctx.bot.playerId, roundStart, roundMsgs)}${ownThoughts}`,
     });

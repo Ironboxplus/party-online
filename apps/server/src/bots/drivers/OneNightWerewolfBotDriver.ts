@@ -18,6 +18,7 @@ import {
   isBotMember,
   parseReactiveDecision,
   personaHeaderZh,
+  phaseDeadlineTimeoutMs,
   pickRandom,
   randInt,
   shuffleCopy,
@@ -313,6 +314,8 @@ export class OneNightWerewolfBotDriver implements GameBotDriver {
     const seatMap = onwSeatMap(g);
     const res = await ctx.llm.completeJson({
       difficulty: ctx.bot.difficulty,
+      priority: 'high',
+      timeoutMs: phaseDeadlineTimeoutMs(g.phaseEndsAt, 22_000),
       systemPrompt: `${personaHeaderZh(ctx.bot)}\n${onwRulesManual(g)}\n一夜狼人杀进入最终投票，请结合换位顺序与公屏发言选出最该投出的人（若你是狼人请投好人掩护自己，若好人怀疑场上无狼可分散投票避免有人≥2票）。只输出 JSON：{"thought":"理由","targetNickname":"昵称"}`,
       userPrompt: `${onwBoardContext(g, ctx.bot.playerId)}\n可选投票目标：${shuffleCopy(others).map((s) => `${seatMap.get(s.occupantPlayerId ?? '') ?? ''}「${s.occupantNickname ?? ''}」`).join('、')}。\n本局全部公屏：\n${formatRecentChat(snap!, roundStart, ctx.bot.playerId, seatMap, roundMsgs)}${formatOwnRoundHistory(snap!, ctx.bot.playerId, roundStart, roundMsgs)}${ownThoughts}`,
     });

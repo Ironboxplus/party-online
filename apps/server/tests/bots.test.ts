@@ -108,10 +108,10 @@ describe('免费 GLM 客户端与视觉光栅化', () => {
     expect(captured[1]!.body.thinking_budget).toBe(256);
   });
 
-  it('自建主模型通道支持 /models 自动发现模型、换模型热刷新、主通道故障自动回退智谱免费模型且看图走 glm-4v-flash', async () => {
+  it('自建主模型通道支持 /models 自动发现模型、预留思考回答余量、换模型热刷新、主通道故障自动回退智谱免费模型且看图走 glm-4v-flash', async () => {
     let loadedModel = 'model-a';
     let customFail = false;
-    const calls: Array<{ url: string; model?: string }> = [];
+    const calls: Array<{ url: string; model?: string; maxTokens?: number; reasoningBudget?: number }> = [];
     const mockFetch: typeof fetch = (async (url, init) => {
       const u = String(url);
       if (u.endsWith('/models')) {
@@ -121,11 +121,23 @@ describe('免费 GLM 客户端与视觉光栅化', () => {
           headers: { 'content-type': 'application/json' },
         });
       }
-      const body = JSON.parse(String(init?.body ?? '{}')) as { model?: string };
-      calls.push({ url: u, model: body.model });
+      const body = JSON.parse(String(init?.body ?? '{}')) as {
+        model?: string;
+        max_tokens?: number;
+        reasoning_budget_tokens?: number;
+      };
+      calls.push({
+        url: u,
+        model: body.model,
+        maxTokens: body.max_tokens,
+        reasoningBudget: body.reasoning_budget_tokens,
+      });
       if (u.startsWith('http://custom.local/v1')) {
-        if (customFail || body.model !== loadedModel) {
+        if (customFail) {
           return new Response('unavailable', { status: 503 });
+        }
+        if (body.model !== loadedModel) {
+          return new Response('model not found', { status: 404 });
         }
         return new Response(
           JSON.stringify({ choices: [{ message: { content: `{"thought":"ok","decision":"speak","chat":"来自${body.model}"}` } }] }),
@@ -148,11 +160,14 @@ describe('免费 GLM 客户端与视觉光栅化', () => {
     });
     expect(client.getProvider()).toBe('custom');
 
-    // 1) 自动发现 model-a 并请求
+    // 1) 自动发现 model-a 并请求，且 max_tokens 严格大于 reasoning_budget_tokens（预留充足 JSON 回答余量）
     const r1 = await client.completeJson({ difficulty: 'normal', systemPrompt: 's', userPrompt: 'u' });
     expect(r1?.chat).toBe('来自model-a');
+    const firstCustomCall = calls.find((c) => c.url.endsWith('/chat/completions'));
+    expect(firstCustomCall?.reasoningBudget).toBeGreaterThanOrEqual(896);
+    expect((firstCustomCall?.maxTokens ?? 0) - (firstCustomCall?.reasoningBudget ?? 0)).toBeGreaterThanOrEqual(512);
 
-    // 2) 远程换模型为 model-b -> 首次旧模型名失败后自动刷新 /models 并命中 model-b
+    // 2) 远程换模型为 model-b -> 首次旧模型名 404 后自动刷新 /models 并命中 model-b
     loadedModel = 'model-b';
     const r2 = await client.completeJson({ difficulty: 'normal', systemPrompt: 's', userPrompt: 'u' });
     expect(r2?.chat).toBe('来自model-b');
@@ -167,6 +182,54 @@ describe('免费 GLM 客户端与视觉光栅化', () => {
     const vision = await client.guessImage({ pngDataUrl: 'data:image/png;base64,AA==', prompt: '猜词' });
     expect(vision).toBe('大熊猫');
     expect(calls.some((c) => c.url.includes('open.bigmodel.cn') && c.model === 'glm-4v-flash')).toBe(true);
+  });
+
+  it('高优先级必做动作（如投票）优先于排队中的普通闲聊拿到推理槽', async () => {
+    const startedOrder: string[] = [];
+    let releaseFirst!: () => void;
+    const firstStarted = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    let unblockFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      unblockFirst = resolve;
+    });
+
+    const mockFetch: typeof fetch = (async (_url, init) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as { messages?: Array<{ content?: string }> };
+      const tag = body.messages?.[1]?.content ?? '';
+      startedOrder.push(tag);
+      if (tag === 'first') {
+        releaseFirst();
+        await firstGate;
+      }
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: `{"tag":"${tag}"}` } }] }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    const client = new FreeGlmClient({
+      provider: 'custom',
+      baseUrl: 'http://custom.local/v1',
+      model: 'fixed-model',
+      maxConcurrent: 1,
+      fetchImpl: mockFetch,
+    });
+
+    const pFirst = client.completeJson({ difficulty: 'normal', systemPrompt: 's', userPrompt: 'first' });
+    await firstStarted;
+    const pChat1 = client.completeJson({ difficulty: 'normal', systemPrompt: 's', userPrompt: 'chat-1', priority: 'normal' });
+    const pChat2 = client.completeJson({ difficulty: 'normal', systemPrompt: 's', userPrompt: 'chat-2', priority: 'normal' });
+    const pVote = client.completeJson({ difficulty: 'normal', systemPrompt: 's', userPrompt: 'vote-high', priority: 'high' });
+
+    unblockFirst();
+    const [rFirst, rChat1, rChat2, rVote] = await Promise.all([pFirst, pChat1, pChat2, pVote]);
+    expect(rFirst?.tag).toBe('first');
+    expect(rVote?.tag).toBe('vote-high');
+    expect(rChat1?.tag).toBe('chat-1');
+    expect(rChat2?.tag).toBe('chat-2');
+    expect(startedOrder).toEqual(['first', 'vote-high', 'chat-1', 'chat-2']);
   });
 
   it('宽容提取 JSON 对象，且在无 Key 时静默返回 null 不抛错', async () => {

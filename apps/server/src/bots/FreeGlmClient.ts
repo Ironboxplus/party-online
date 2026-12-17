@@ -50,6 +50,8 @@ export interface TextJsonRequest {
   readonly systemPrompt: string;
   readonly userPrompt: string;
   readonly timeoutMs?: number;
+  /** 必做动作（投票/提名/技能）设为 high，优先于普通闲聊反应拿到推理槽，杜绝倒计时内漏投。 */
+  readonly priority?: 'high' | 'normal';
 }
 
 export interface VisionGuessRequest {
@@ -98,7 +100,11 @@ export class FreeGlmClient {
   private readonly fetchImpl: typeof fetch;
   private cachedCustomModel: { readonly id: string; readonly fetchedAt: number } | null = null;
   private inFlight = 0;
-  private readonly waiters: Array<() => void> = [];
+  private readonly waiters: Array<{
+    readonly priority: 'high' | 'normal';
+    readonly resolve: (granted: boolean) => void;
+    timer: ReturnType<typeof setTimeout> | null;
+  }> = [];
 
   constructor(options: FreeGlmClientOptions = {}) {
     const customEnvUrl = (process.env.CUSTOM_LLM_BASE_URL ?? '').trim();
@@ -152,7 +158,7 @@ export class FreeGlmClient {
     }
     this.fallbackGlmBaseUrl = (process.env.GLM_BASE_URL ?? DEFAULT_GLM_BASE_URL).replace(/\/+$/, '');
 
-    const defaultConcurrent = this.provider === 'glm' ? 2 : 3;
+    const defaultConcurrent = this.provider === 'siliconflow' ? 3 : 2;
     this.maxConcurrent = Math.max(1, Math.min(4, Math.trunc(options.maxConcurrent ?? defaultConcurrent)));
     this.fetchImpl = options.fetchImpl ?? fetch;
   }
@@ -202,22 +208,60 @@ export class FreeGlmClient {
     }
   }
 
-  private async acquireSlot(): Promise<boolean> {
+  private async acquireSlot(priority: 'high' | 'normal' = 'normal', waitTimeoutMs = 20_000): Promise<boolean> {
     if (this.inFlight < this.maxConcurrent) {
       this.inFlight += 1;
       return true;
     }
-    if (this.waiters.length >= 12) return false;
-    await new Promise<void>((resolve) => {
-      this.waiters.push(resolve);
+    if (this.waiters.length >= 32) {
+      if (priority !== 'high') return false;
+      // 高优必做动作遇队满时淘汰队尾普通闲聊，确保投票/技能不被饿死
+      let dropIdx = -1;
+      for (let i = this.waiters.length - 1; i >= 0; i -= 1) {
+        if (this.waiters[i]?.priority === 'normal') {
+          dropIdx = i;
+          break;
+        }
+      }
+      if (dropIdx === -1) return false;
+      const [evicted] = this.waiters.splice(dropIdx, 1);
+      if (evicted) {
+        if (evicted.timer) clearTimeout(evicted.timer);
+        evicted.resolve(false);
+      }
+    }
+    return await new Promise<boolean>((resolve) => {
+      const entry: {
+        readonly priority: 'high' | 'normal';
+        readonly resolve: (granted: boolean) => void;
+        timer: ReturnType<typeof setTimeout> | null;
+      } = { priority, resolve, timer: null };
+
+      if (waitTimeoutMs > 0) {
+        entry.timer = setTimeout(() => {
+          const idx = this.waiters.indexOf(entry);
+          if (idx !== -1) {
+            this.waiters.splice(idx, 1);
+            resolve(false);
+          }
+        }, waitTimeoutMs);
+      }
+
+      if (priority === 'high') {
+        const firstNormal = this.waiters.findIndex((w) => w.priority === 'normal');
+        if (firstNormal === -1) this.waiters.push(entry);
+        else this.waiters.splice(firstNormal, 0, entry);
+      } else {
+        this.waiters.push(entry);
+      }
     });
-    return true;
   }
 
   private releaseSlot(): void {
     const next = this.waiters.shift();
     if (next) {
-      next();
+      if (next.timer) clearTimeout(next.timer);
+      next.resolve(true);
       return;
     }
     this.inFlight = Math.max(0, this.inFlight - 1);
@@ -228,12 +272,13 @@ export class FreeGlmClient {
     temperature: number,
     apiKey: string,
     baseUrl: string,
+    overrideTimeoutMs?: number,
   ): Promise<Record<string, unknown> | null> {
     const models: readonly FreeGlmTextModel[] =
       req.difficulty === 'master'
         ? ['glm-4-flash-250414', 'glm-4.5-flash', 'glm-4-flash']
         : ['glm-4-flash-250414', 'glm-4-flash'];
-    const timeoutMs = req.timeoutMs ?? (req.difficulty === 'master' ? 12_000 : 8_000);
+    const timeoutMs = overrideTimeoutMs ?? req.timeoutMs ?? (req.difficulty === 'master' ? 12_000 : 8_000);
     for (const model of models) {
       if (!isAllowedFreeGlmModel(model)) continue;
       const isReasoning = model === 'glm-4.5-flash' || model === 'glm-4.7-flash';
@@ -249,9 +294,9 @@ export class FreeGlmClient {
       if (isReasoning && req.difficulty !== 'master') {
         body.thinking = { type: 'disabled' };
       }
-      const content = await this.postChatAt(baseUrl, apiKey, body, timeoutMs);
-      if (!content) continue;
-      const parsed = extractJsonObject(content);
+      const res = await this.postChatAt(baseUrl, apiKey, body, timeoutMs);
+      if (!res.content) continue;
+      const parsed = extractJsonObject(res.content);
       if (parsed) return parsed;
     }
     return null;
@@ -260,47 +305,75 @@ export class FreeGlmClient {
   async completeJson(req: TextJsonRequest): Promise<Record<string, unknown> | null> {
     if (!this.isConfigured()) return null;
     const temperature = req.difficulty === 'rookie' ? 0.9 : req.difficulty === 'master' ? 0.6 : 0.72;
+    const totalBudgetMs =
+      req.timeoutMs ??
+      (this.provider === 'custom'
+        ? req.difficulty === 'master'
+          ? 36_000
+          : 28_000
+        : this.provider === 'siliconflow'
+          ? req.difficulty === 'master'
+            ? 35_000
+            : 28_000
+          : req.difficulty === 'master'
+            ? 12_000
+            : 8_000);
+    const startedAt = Date.now();
+    const queueWaitMs = Math.max(1_000, totalBudgetMs - 2_500);
 
-    const acquired = await this.acquireSlot();
+    const acquired = await this.acquireSlot(req.priority ?? 'normal', queueWaitMs);
     if (!acquired) return null;
+    const remainingMs = (): number => totalBudgetMs - (Date.now() - startedAt);
     try {
+      if (req.timeoutMs !== undefined && remainingMs() < 1_500) {
+        return null;
+      }
       if (this.provider === 'custom' && this.baseUrl) {
-        const timeoutMs = req.timeoutMs ?? (req.difficulty === 'master' ? 28_000 : 20_000);
-        const maxTokens = req.difficulty === 'master' ? 960 : 640;
+        // 给予充裕思考空间，同时通过 reasoning_budget_tokens 严格预留 640~768 token 给最终 JSON 回答，杜绝只思考不回答
+        const maxTokens = req.difficulty === 'master' ? 3072 : req.difficulty === 'rookie' ? 1536 : 2560;
+        const reasoningBudget = req.difficulty === 'master' ? 2304 : req.difficulty === 'rookie' ? 896 : 1792;
         let model = await this.resolveCustomModel(false);
         if (model) {
           const buildBody = (m: string): Record<string, unknown> => ({
             model: m,
             temperature,
             max_tokens: maxTokens,
+            reasoning_budget_tokens: reasoningBudget,
             messages: [
               { role: 'system', content: req.systemPrompt },
               { role: 'user', content: req.userPrompt },
             ],
           });
-          let content = await this.postChatAt(this.baseUrl, this.apiKey, buildBody(model), timeoutMs);
-          if (!content) {
-            // 若远程换了模型导致旧模型名失效，强制刷新一次 /models 并重试
+          const primaryTimeout = Math.max(2_000, remainingMs());
+          let result = await this.postChatAt(this.baseUrl, this.apiKey, buildBody(model), primaryTimeout);
+          if (!result.content && (result.status === 400 || result.status === 404) && remainingMs() >= 2_000) {
+            // 仅在 HTTP 400/404（模型名变更/下线）时强制刷新 /models 并重试，避免 HTTP 200 空答白白重拉 /models
             this.cachedCustomModel = null;
             const refreshed = await this.resolveCustomModel(true);
-            if (refreshed && refreshed !== model) {
+            if (refreshed && refreshed !== model && remainingMs() >= 2_000) {
               model = refreshed;
-              content = await this.postChatAt(this.baseUrl, this.apiKey, buildBody(model), timeoutMs);
+              result = await this.postChatAt(this.baseUrl, this.apiKey, buildBody(model), Math.max(2_000, remainingMs()));
             }
           }
-          if (content) {
-            const parsed = extractJsonObject(content);
+          if (result.content) {
+            const parsed = extractJsonObject(result.content);
             if (parsed) return parsed;
           }
         }
-        if (this.fallbackGlmApiKey) {
-          return await this.callGlmTextFallback(req, temperature, this.fallbackGlmApiKey, this.fallbackGlmBaseUrl);
+        if (this.fallbackGlmApiKey && remainingMs() >= 2_500) {
+          return await this.callGlmTextFallback(
+            req,
+            temperature,
+            this.fallbackGlmApiKey,
+            this.fallbackGlmBaseUrl,
+            Math.min(8_000, remainingMs()),
+          );
         }
         return null;
       }
 
       if (this.provider === 'siliconflow' && this.apiKey) {
-        const timeoutMs = req.timeoutMs ?? (req.difficulty === 'master' ? 35_000 : 28_000);
+        const timeoutMs = Math.max(2_000, remainingMs());
         for (const model of FREE_SILICONFLOW_MODELS) {
           if (!isAllowedFreeGlmModel(model)) continue;
           const wantThink = req.difficulty === 'master';
@@ -315,19 +388,25 @@ export class FreeGlmClient {
               { role: 'user', content: req.userPrompt },
             ],
           };
-          const content = await this.postChatAt(this.baseUrl, this.apiKey, body, timeoutMs);
-          if (!content) continue;
-          const parsed = extractJsonObject(content);
+          const result = await this.postChatAt(this.baseUrl, this.apiKey, body, timeoutMs);
+          if (!result.content) continue;
+          const parsed = extractJsonObject(result.content);
           if (parsed) return parsed;
         }
-        if (this.fallbackGlmApiKey) {
-          return await this.callGlmTextFallback(req, temperature, this.fallbackGlmApiKey, this.fallbackGlmBaseUrl);
+        if (this.fallbackGlmApiKey && remainingMs() >= 2_500) {
+          return await this.callGlmTextFallback(
+            req,
+            temperature,
+            this.fallbackGlmApiKey,
+            this.fallbackGlmBaseUrl,
+            Math.min(8_000, remainingMs()),
+          );
         }
         return null;
       }
 
       if (this.apiKey) {
-        return await this.callGlmTextFallback(req, temperature, this.apiKey, this.baseUrl);
+        return await this.callGlmTextFallback(req, temperature, this.apiKey, this.baseUrl, Math.max(2_000, remainingMs()));
       }
       return null;
     } finally {
@@ -357,8 +436,8 @@ export class FreeGlmClient {
           },
         ],
       };
-      const content = await this.postChatAt(baseUrl, apiKey, body, timeoutMs);
-      const cleaned = content ? stripThinkBlocks(content) : '';
+      const res = await this.postChatAt(baseUrl, apiKey, body, timeoutMs);
+      const cleaned = res.content ? stripThinkBlocks(res.content) : '';
       if (cleaned.length > 0) return cleaned;
     }
     return null;
@@ -367,7 +446,7 @@ export class FreeGlmClient {
   async guessImage(req: VisionGuessRequest): Promise<string | null> {
     if (!this.isConfigured()) return null;
 
-    const acquired = await this.acquireSlot();
+    const acquired = await this.acquireSlot('normal', req.timeoutMs ?? 8_000);
     if (!acquired) return null;
     try {
       if (this.provider === 'custom') {
@@ -396,8 +475,8 @@ export class FreeGlmClient {
               },
             ],
           };
-          const content = await this.postChatAt(this.baseUrl, this.apiKey, body, sfTimeout);
-          const cleaned = content ? stripThinkBlocks(content) : '';
+          const res = await this.postChatAt(this.baseUrl, this.apiKey, body, sfTimeout);
+          const cleaned = res.content ? stripThinkBlocks(res.content) : '';
           if (cleaned.length > 0) return cleaned;
         }
         if (this.fallbackGlmApiKey) {
@@ -419,8 +498,8 @@ export class FreeGlmClient {
     apiKey: string | null,
     body: Record<string, unknown>,
     timeoutMs: number,
-  ): Promise<string | null> {
-    if (!baseUrl) return null;
+  ): Promise<{ readonly status: number; readonly content: string | null }> {
+    if (!baseUrl) return { status: 0, content: null };
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(), timeoutMs);
     try {
@@ -432,14 +511,17 @@ export class FreeGlmClient {
         body: JSON.stringify(body),
         signal: ctl.signal,
       });
-      if (!res.ok) return null;
+      if (!res.ok) return { status: res.status, content: null };
       const data = (await res.json()) as {
         choices?: Array<{ message?: { content?: string | null } }>;
       };
       const content = data?.choices?.[0]?.message?.content;
-      return typeof content === 'string' && content.trim().length > 0 ? content : null;
+      return {
+        status: res.status,
+        content: typeof content === 'string' && content.trim().length > 0 ? content : null,
+      };
     } catch {
-      return null;
+      return { status: 0, content: null };
     } finally {
       clearTimeout(timer);
     }

@@ -10,6 +10,7 @@ import {
   isBotMember,
   parseReactiveDecision,
   personaHeaderZh,
+  phaseDeadlineTimeoutMs,
   pickRandom,
   randInt,
   resolvePlayerId,
@@ -225,6 +226,8 @@ export class SpyfallBotDriver implements GameBotDriver {
     const rules = spyfallRulesManual(snap!.room.members.length);
     const res = await ctx.llm.completeJson({
       difficulty: ctx.bot.difficulty,
+      priority: 'high',
+      timeoutMs: phaseDeadlineTimeoutMs(acc.endsAt, 20_000),
       systemPrompt: `${personaHeaderZh(ctx.bot)}\n${rules}\n「${acc.accuserNickname}」指认「${acc.targetNickname}」是间谍，你是否赞成？（注意：指认错好人间谍会直接获胜；如果你是间谍且被指认者是好人，通常应投赞成嫁祸！）只输出 JSON：{"thought":"理由","agree":true或false}`,
       userPrompt: `我的身份：${g.myRole === 'SPY' ? '间谍' : `平民（地点:${g.myLocation?.nameZh ?? ''}，职业:${g.myOccupationZh ?? ''}）`}。本局全部公屏：\n${formatRecentChat(snap!, roundStart, ctx.bot.playerId, undefined, roundMsgs)}${ownThoughts}`,
     });
@@ -259,6 +262,8 @@ export class SpyfallBotDriver implements GameBotDriver {
     const rules = spyfallRulesManual(snap!.room.members.length);
     const res = await ctx.llm.completeJson({
       difficulty: ctx.bot.difficulty,
+      priority: 'high',
+      timeoutMs: phaseDeadlineTimeoutMs(g.phaseEndsAt, 22_000),
       systemPrompt: `${personaHeaderZh(ctx.bot)}\n${rules}\n谁是间谍终局投票（平票或投错好人都会让间谍获胜），请选择你认为最像间谍的人。只输出 JSON：{"thought":"理由","targetNickname":"昵称"}`,
       userPrompt: `我的身份：${g.myRole === 'SPY' ? '间谍' : `平民（地点:${g.myLocation?.nameZh ?? ''}，职业:${g.myOccupationZh ?? ''}）`}。候选人：${others.map((m) => m.nickname).join('、')}。\n本局全部公屏：\n${formatRecentChat(snap!, roundStart, ctx.bot.playerId, undefined, roundMsgs)}${formatOwnRoundHistory(snap!, ctx.bot.playerId, roundStart, roundMsgs)}${ownThoughts}`,
     });
@@ -281,6 +286,8 @@ export class SpyfallBotDriver implements GameBotDriver {
     const rules = spyfallRulesManual(snap!.room.members.length);
     const res = await ctx.llm.completeJson({
       difficulty: ctx.bot.difficulty,
+      priority: 'high',
+      timeoutMs: phaseDeadlineTimeoutMs(g.phaseEndsAt, 22_000),
       systemPrompt: `${personaHeaderZh(ctx.bot)}\n${rules}\n你是被揪出的间谍，现在是最后一次猜地点反杀机会：猜中真实地点你立刻逆转获胜，猜错则好人胜！请仔细分析全部公屏问答选出最匹配的候选地点。只输出 JSON：{"thought":"推理","locationName":"地点中文名"}`,
       userPrompt: `全部候选地点：${locs.map((l) => l.nameZh).join('、')}。\n本局全部公屏：\n${formatRecentChat(snap!, roundStart, ctx.bot.playerId, undefined, roundMsgs)}${ownThoughts}`,
     });
