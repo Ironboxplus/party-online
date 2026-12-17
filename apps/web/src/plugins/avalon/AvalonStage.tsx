@@ -448,8 +448,8 @@ function SeatBadge({ s, seat, lastVote }: { s: AvalonSnapshot; seat: AvalonSeat;
           variant="rim"
           tone="speak"
           label="已密封"
-          title="你已提交任务卡"
-          body="你的任务卡已密封投入，系统会在全员提交后随机洗混再统一公布成功/失败张数。"
+          title="你已提交任务票"
+          body="你的任务票已密封投入，系统会在全员提交后随机打乱再统一公布成功/失败张数。"
         />
       );
     }
@@ -459,7 +459,7 @@ function SeatBadge({ s, seat, lastVote }: { s: AvalonSnapshot; seat: AvalonSeat;
         tone="off"
         label="执行中"
         title="秘密执行任务"
-        body={`${seat.seatNo}号正在秘密执行任务；为防止通过提交快慢暴露阵营，不公开谁先提交，全员密封洗混后再统一开牌。`}
+        body={`${seat.seatNo}号正在秘密执行任务；为防止通过提交快慢暴露阵营，不公开谁先提交，全员密封打乱后再统一揭晓。`}
       />
     );
   }
@@ -537,7 +537,7 @@ function CenterDisc({ s, diameter, picks, action }: { s: AvalonSnapshot; diamete
         {s.phase === 'QUEST_VOTE' && (
           <div className="tabular text-[12px] text-ivory-200/75">
             {s.questVoteSubmittedIds.length >= s.proposedTeam.length
-              ? '全员已密封，正在洗混任务牌…'
+              ? '全员已密封，正在随机打乱任务票…'
               : `已密封 ${s.questVoteSubmittedIds.length}/${s.proposedTeam.length}`}
           </div>
         )}
@@ -721,8 +721,8 @@ function ActionButtons({
           {voted && (
             <p className="text-center text-[11.5px] text-ivory-200/65">
               {s.questVoteSubmittedIds.length >= s.proposedTeam.length
-                ? '全员已密封，正在随机洗混任务牌后统一公布张数…'
-                : '选择已密封，全员提交后随机洗混再公布成功与失败的张数。'}
+                ? '全员已密封，正在随机打乱任务票后统一公布张数…'
+                : '选择已密封，全员提交后随机打乱再公布成功与失败的张数。'}
             </p>
           )}
         </div>
