@@ -183,12 +183,17 @@ export function RoomChatPanel({ messages, selfId, open, onOpenChange, onInputFoc
         };
       }
     } else {
+      const rect = toggleRef.current?.getBoundingClientRect();
+      const aboveToggle =
+        rect && typeof window !== 'undefined'
+          ? Math.max(72, Math.ceil(window.innerHeight - rect.top + 10))
+          : 96;
       mobileSheetStyle = {
         position: 'fixed',
         left: '8px',
         right: '8px',
-        bottom: 'calc(72px + env(safe-area-inset-bottom))',
-        maxHeight: 'min(440px, calc(100dvh - 140px))',
+        bottom: `${aboveToggle}px`,
+        maxHeight: `min(440px, calc(100dvh - ${aboveToggle + 16}px))`,
       };
     }
   }
