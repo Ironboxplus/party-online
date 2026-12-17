@@ -108,6 +108,67 @@ describe('免费 GLM 客户端与视觉光栅化', () => {
     expect(captured[1]!.body.thinking_budget).toBe(256);
   });
 
+  it('自建主模型通道支持 /models 自动发现模型、换模型热刷新、主通道故障自动回退智谱免费模型且看图走 glm-4v-flash', async () => {
+    let loadedModel = 'model-a';
+    let customFail = false;
+    const calls: Array<{ url: string; model?: string }> = [];
+    const mockFetch: typeof fetch = (async (url, init) => {
+      const u = String(url);
+      if (u.endsWith('/models')) {
+        calls.push({ url: u });
+        return new Response(JSON.stringify({ data: [{ id: loadedModel }] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      const body = JSON.parse(String(init?.body ?? '{}')) as { model?: string };
+      calls.push({ url: u, model: body.model });
+      if (u.startsWith('http://custom.local/v1')) {
+        if (customFail || body.model !== loadedModel) {
+          return new Response('unavailable', { status: 503 });
+        }
+        return new Response(
+          JSON.stringify({ choices: [{ message: { content: `{"thought":"ok","decision":"speak","chat":"来自${body.model}"}` } }] }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: body.model?.includes('v-') ? '大熊猫' : '{"thought":"fb","decision":"speak","chat":"兜底回复"}' } }] }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    const client = new FreeGlmClient({
+      provider: 'custom',
+      baseUrl: 'http://custom.local/v1',
+      apiKey: 'local-key',
+      model: 'auto',
+      fallbackGlmApiKey: 'glm-fb',
+      fetchImpl: mockFetch,
+    });
+    expect(client.getProvider()).toBe('custom');
+
+    // 1) 自动发现 model-a 并请求
+    const r1 = await client.completeJson({ difficulty: 'normal', systemPrompt: 's', userPrompt: 'u' });
+    expect(r1?.chat).toBe('来自model-a');
+
+    // 2) 远程换模型为 model-b -> 首次旧模型名失败后自动刷新 /models 并命中 model-b
+    loadedModel = 'model-b';
+    const r2 = await client.completeJson({ difficulty: 'normal', systemPrompt: 's', userPrompt: 'u' });
+    expect(r2?.chat).toBe('来自model-b');
+
+    // 3) 自建服务离线 -> 自动无缝回退智谱免费 glm-4-flash-250414
+    customFail = true;
+    const r3 = await client.completeJson({ difficulty: 'normal', systemPrompt: 's', userPrompt: 'u' });
+    expect(r3?.chat).toBe('兜底回复');
+    expect(calls.some((c) => c.url.includes('open.bigmodel.cn') && c.model === 'glm-4-flash-250414')).toBe(true);
+
+    // 4) 你画我猜看图猜词自动走智谱免费 glm-4v-flash
+    const vision = await client.guessImage({ pngDataUrl: 'data:image/png;base64,AA==', prompt: '猜词' });
+    expect(vision).toBe('大熊猫');
+    expect(calls.some((c) => c.url.includes('open.bigmodel.cn') && c.model === 'glm-4v-flash')).toBe(true);
+  });
+
   it('宽容提取 JSON 对象，且在无 Key 时静默返回 null 不抛错', async () => {
     expect(extractJsonObject('```json\n{"decision":"silent","thought":"先观察"}\n```')).toEqual({
       decision: 'silent',
