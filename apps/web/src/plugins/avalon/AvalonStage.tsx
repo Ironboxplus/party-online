@@ -222,24 +222,40 @@ function AvalonHeader({ s, clock, onHistory }: { s: AvalonSnapshot; clock: Phase
           {clock.remainingMs !== null ? <PhaseTimerBar clock={clock} accentClass="bg-gold" /> : <div className="min-w-0 flex-1" />}
         </div>
         <div className="flex min-w-0 items-center gap-2">
-          <div data-testid="avalon-quest-track" aria-label="任务轨" className="flex min-w-0 flex-1 items-center gap-1.5 md:gap-2.5">
+          <div data-testid="avalon-quest-track" aria-label="任务轨" className="flex min-w-0 flex-1 items-start gap-1.5 md:gap-2.5">
             {track.map((q) => (
               <span
                 key={q.questNumber}
                 data-testid={`avalon-quest-${q.questNumber}`}
                 data-result={q.result ?? ''}
-                title={`第 ${q.questNumber} 轮：${q.teamSize} 人出车${q.twoFails ? '，需 2 张失败票才失败' : ''}`}
-                className={cn(
-                  'relative grid size-8 shrink-0 place-items-center rounded-full text-[13px] font-black ring-2 md:size-10 md:text-[15px]',
-                  q.result === 'success' && 'bg-[#5b7fc0] text-ivory-50 ring-[#8fb0ea]',
-                  q.result === 'fail' && 'bg-[#c4553a] text-ivory-50 ring-[#e58a72]',
-                  q.result === null && (q.current ? 'bg-gold/20 text-gold ring-gold' : 'bg-base-900 text-ivory-200/80 ring-ivory-200/20'),
-                )}
+                title={`第 ${q.questNumber} 轮：${q.teamSize} 人出车${q.twoFails ? '，本轮需 2 张失败票才算任务失败' : '，1 张失败票即失败'}`}
+                className="flex shrink-0 flex-col items-center gap-0.5"
               >
-                {q.result === 'success' ? <Check className="size-4" strokeWidth={3} /> : q.result === 'fail' ? <X className="size-4" strokeWidth={3} /> : q.teamSize}
+                <span
+                  className={cn(
+                    'grid size-8 place-items-center rounded-full text-[12px] font-black ring-2 md:size-10 md:text-[13px]',
+                    q.result === 'success' && 'bg-[#5b7fc0] text-ivory-50 ring-[#8fb0ea]',
+                    q.result === 'fail' && 'bg-[#c4553a] text-ivory-50 ring-[#e58a72]',
+                    q.result === null && (q.current ? 'bg-gold/20 text-gold ring-gold' : 'bg-base-900 text-ivory-200/80 ring-ivory-200/20'),
+                  )}
+                >
+                  {q.result === 'success' ? (
+                    <Check className="size-4" strokeWidth={3} />
+                  ) : q.result === 'fail' ? (
+                    <X className="size-4" strokeWidth={3} />
+                  ) : (
+                    <span className="leading-none">
+                      {q.teamSize}
+                      <span className="text-[9px] font-semibold opacity-80">人</span>
+                    </span>
+                  )}
+                </span>
                 {q.twoFails && (
-                  <span className="absolute -bottom-1 -right-1 grid h-3.5 min-w-3.5 place-items-center rounded-full bg-[#c4553a] px-0.5 text-[8px] font-black leading-none text-ivory-50 ring-1 ring-base-950" aria-label="需两张失败票">
-                    2败
+                  <span
+                    className="rounded bg-[#c4553a]/90 px-1 py-px text-[9px] font-bold leading-none text-ivory-50"
+                    aria-label="需两张失败票"
+                  >
+                    需2败
                   </span>
                 )}
               </span>
@@ -248,7 +264,7 @@ function AvalonHeader({ s, clock, onHistory }: { s: AvalonSnapshot; clock: Phase
               data-testid="avalon-reject-counter"
               data-count={s.rejectedCount}
               aria-label={`连续否决 ${s.rejectedCount}/${REJECTION_LIMIT}`}
-              className="ml-1 flex shrink-0 items-center gap-1 text-[11px] text-ivory-200/65 md:ml-3"
+              className="ml-1 flex shrink-0 items-center gap-1 self-center text-[11px] text-ivory-200/65 md:ml-3"
             >
               否决
               <span className="flex gap-0.5">

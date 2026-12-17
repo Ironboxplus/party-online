@@ -158,7 +158,7 @@ export class FreeGlmClient {
     }
     this.fallbackGlmBaseUrl = (process.env.GLM_BASE_URL ?? DEFAULT_GLM_BASE_URL).replace(/\/+$/, '');
 
-    const defaultConcurrent = this.provider === 'siliconflow' ? 3 : 2;
+    const defaultConcurrent = this.provider === 'glm' ? 2 : 3;
     this.maxConcurrent = Math.max(1, Math.min(4, Math.trunc(options.maxConcurrent ?? defaultConcurrent)));
     this.fetchImpl = options.fetchImpl ?? fetch;
   }
@@ -309,8 +309,8 @@ export class FreeGlmClient {
       req.timeoutMs ??
       (this.provider === 'custom'
         ? req.difficulty === 'master'
-          ? 36_000
-          : 28_000
+          ? 40_000
+          : 36_000
         : this.provider === 'siliconflow'
           ? req.difficulty === 'master'
             ? 35_000
@@ -329,9 +329,9 @@ export class FreeGlmClient {
         return null;
       }
       if (this.provider === 'custom' && this.baseUrl) {
-        // 给予充裕思考空间，同时通过 reasoning_budget_tokens 严格预留 640~768 token 给最终 JSON 回答，杜绝只思考不回答
-        const maxTokens = req.difficulty === 'master' ? 3072 : req.difficulty === 'rookie' ? 1536 : 2560;
-        const reasoningBudget = req.difficulty === 'master' ? 2304 : req.difficulty === 'rookie' ? 896 : 1792;
+        // 允许最高 2K (2048) token 推理思考，并额外预留 768 token 给最终 JSON 回答，杜绝只思考不回答
+        const reasoningBudget = 2048;
+        const maxTokens = 2816;
         let model = await this.resolveCustomModel(false);
         if (model) {
           const buildBody = (m: string): Record<string, unknown> => ({

@@ -160,11 +160,11 @@ describe('免费 GLM 客户端与视觉光栅化', () => {
     });
     expect(client.getProvider()).toBe('custom');
 
-    // 1) 自动发现 model-a 并请求，且 max_tokens 严格大于 reasoning_budget_tokens（预留充足 JSON 回答余量）
+    // 1) 自动发现 model-a 并请求，允许 2048 推理预算且 max_tokens 预留充足 JSON 回答余量
     const r1 = await client.completeJson({ difficulty: 'normal', systemPrompt: 's', userPrompt: 'u' });
     expect(r1?.chat).toBe('来自model-a');
     const firstCustomCall = calls.find((c) => c.url.endsWith('/chat/completions'));
-    expect(firstCustomCall?.reasoningBudget).toBeGreaterThanOrEqual(896);
+    expect(firstCustomCall?.reasoningBudget).toBe(2048);
     expect((firstCustomCall?.maxTokens ?? 0) - (firstCustomCall?.reasoningBudget ?? 0)).toBeGreaterThanOrEqual(512);
 
     // 2) 远程换模型为 model-b -> 首次旧模型名 404 后自动刷新 /models 并命中 model-b
